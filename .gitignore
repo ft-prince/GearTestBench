@@ -1,0 +1,24 @@
+# Python / tooling
+.venv/
+__pycache__/
+.pytest_cache/
+.DS_Store
+.impeccable/
+.claude/
+demo/node_modules/
+
+# Local data and secrets
+*.db
+bench_config.bat
+results.csv
+report.html
+
+# Client data (Marelli logs, RFQ, proposal) and demo videos: kept out of the public repo
+sample_logs/
+samples_dec2026/
+Bench test logs/
+*.zip
+*.pptx
+*.pdf
+demo/ok_variant/
+demo_videos/

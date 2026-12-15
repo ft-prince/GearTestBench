@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Gearbox Bench Test · Renata</title>
+  <link rel="icon" href="/static/renata-logo.png">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <a class="skip" href="#view">Skip to content</a>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#/" aria-label="Renata gearbox bench test, dashboard">
+        <img src="/static/renata-logo.png" alt="Renata" width="120" height="40">
+        <span class="brand-title">Gearbox Bench Test</span>
+      </a>
+      <nav class="nav" aria-label="Main">
+        <a href="#/" data-route="dashboard">Dashboard</a>
+        <a href="#/runs" data-route="runs">Test register</a>
+        <a href="#/login" data-route="login" id="nav-login" class="nav-login">Supervisor sign-in</a>
+        <a href="#/admin" data-route="admin" class="nav-admin">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="3.5" stroke-dasharray="3.34 3.34"/><circle cx="12" cy="12" r="5.5" fill="none" stroke="currentColor" stroke-width="2.5"/></svg>
+          Admin
+        </a>
+      </nav>
+      <span id="live" class="live-pill" role="status" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span><span class="live-text">Connecting…</span>
+      </span>
+    </div>
+  </header>
+
+  <div id="banner" class="banner-error" role="alert" hidden></div>
+
+  <main id="view" class="view" tabindex="-1">
+    <p class="muted">Loading…</p>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <footer class="footer">
+    <span>Renata · IoT, AI &amp; Automation</span>
+    <span id="scan-meta" class="muted"></span>
+  </footer>
+
+  <script src="/static/app.js" defer></script>
+  <script src="/static/admin.js" defer></script>
+</body>
+</html>

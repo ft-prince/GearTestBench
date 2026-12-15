@@ -1,0 +1,431 @@
+"""Gear Test Monitoring server: live dashboard + JSON API over the MMARTE log folder.
+
+Usage:  LOG_DIR="D:\\Gear Box Test Bench\\SOP_Recordings" python app.py
+        then open http://127.0.0.1:8000
+Env:    LOG_DIR (first-run default; admins change the folder in the app), DB_PATH (default bench.db),
+        ADMIN_PASSWORD (required for admin from other PCs; unset = admin only on this PC), SECRET_KEY,
+        SUPERVISOR_PASSWORD (supervisor login: step details, reasons, charts, reports, overrides),
+        HOST (default 127.0.0.1; 0.0.0.0 to serve the shop-floor LAN), PORT (default 8000)
+"""
+import csv
+import datetime
+import functools
+import hmac
+import html
+import io
+import json
+import logging
+import os
+import re
+import secrets
+import string
+import threading
+import time
+from pathlib import Path
+
+from flask import Flask, Response, abort, jsonify, redirect, request, session
+
+import db
+import settings
+from bench_check import STEPS, group_runs
+from live import Live
+from report import CSS, section_html
+
+LOG_DIR = os.environ.get("LOG_DIR", "sample_logs")
+SSE_HEARTBEAT_SECONDS = 15
+TREND_DAYS = 14
+PARETO_DAYS = 30
+MAX_LIST = 500
+RUN_ID = re.compile(r"[0-9]{8}_[0-9]{6}")
+MAX_STREAMS = 24        # live dashboards at once; waitress threads are sized above this
+
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+SUPERVISOR_PASSWORD = os.environ.get("SUPERVISOR_PASSWORD", "")
+LOGIN_FAIL_DELAY_SECONDS = 1     # ponytail: slows password guessing; add lockout if the admin page is exposed wider
+MAX_BROWSE_DIRS = 500
+
+app = Flask(__name__)
+app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)   # unset: admins sign in again after restart
+app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict")
+_saved = settings.load(LOG_DIR)
+live = Live(_saved["log_dir"], _saved["values"])
+
+
+# ---------- helpers ----------
+def check_run_id(run_id):
+    try:
+        if RUN_ID.fullmatch(run_id) and datetime.datetime.strptime(run_id, "%Y%m%d_%H%M%S"):
+            return
+    except ValueError:
+        pass
+    abort(404)
+
+
+def recorded(run_id):
+    d, t = run_id.split("_")
+    return f"{d[6:8]}-{d[4:6]}-{d[:4]} {t[:2]}:{t[2:4]}:{t[4:]}"
+
+
+def override_of(row):
+    keys = row.keys() if hasattr(row, "keys") else row
+    if "override_result" not in keys or not row["override_result"]:
+        return None
+    return {"result": row["override_result"], "by": row["override_by"], "reason": row["override_reason"],
+            "at": row["override_at"]}
+
+
+def summary(row):
+    run_id, override = row["run_id"], override_of(row)
+    return {"run_id": run_id, "qr": row["qr"], "result": override["result"] if override else row["result"],
+            "judged": row["result"], "override": override, "recorded": recorded(run_id),
+            "recorded_iso": datetime.datetime.strptime(run_id, "%Y%m%d_%H%M%S").isoformat(),
+            "checked_at": row["checked_at"], "files_present": row["files_present"], "files_total": len(STEPS),
+            "reasons": [r for r in row["reasons"].splitlines() if r]}
+
+
+def for_viewer(run):
+    """Operators see only OK / NOK (Marelli, Dec 2026); reasons, steps and charts need a supervisor login."""
+    if run is None or is_supervisor():
+        return run
+    hidden = {"reasons": [], "steps": [], "header": {}, "judged": None}
+    return {**run, **{k: v for k, v in hidden.items() if k in run},
+            "override": {"result": run["override"]["result"]} if run.get("override") else None}
+
+
+def run_detail(run_id):
+    """Full detail: live from the log files when present, else as stored in the DB. None if unknown."""
+    d, row = live.detail(run_id), db.get(run_id)
+    if d is None and row is None:
+        return None
+    base = summary(row or {"run_id": run_id, "qr": "", "result": "INCOMPLETE", "checked_at": None,
+                           "files_present": 0, "reasons": ""})
+    if d is None:   # files gone from the folder: stored judgement, no charts
+        return {**base, "header": {}, "steps": [{**s, "charts_svg": []} for s in json.loads(row["steps"])]}
+    override = base["override"]
+    return {**base, "result": override["result"] if override else d["result"], "judged": d["result"],
+            "files_present": d["files_present"], "reasons": d["reasons"], "header": d["header"], "steps": d["steps"]}
+
+
+def error(message, status):
+    return jsonify({"error": message}), status
+
+
+# ---------- pages ----------
+@app.get("/")
+def index():
+    return app.send_static_file("index.html")
+
+
+@app.get("/run/<run_id>")
+def old_run_link(run_id):
+    check_run_id(run_id)
+    return redirect(f"/#/run/{run_id}")
+
+
+# ---------- API ----------
+@app.get("/api/summary")
+def api_summary():
+    today = datetime.date.today()
+    first = today - datetime.timedelta(days=TREND_DAYS - 1)
+    by_day = db.counts_by_day(first.strftime("%Y%m%d"))
+    t = by_day.get(today.strftime("%Y%m%d"), {})
+    ok, nok, inc = t.get("OK", 0), t.get("NOK", 0), t.get("INCOMPLETE", 0)
+    days = [first + datetime.timedelta(days=i) for i in range(TREND_DAYS)]
+    pareto = db.nok_steps((today - datetime.timedelta(days=PARETO_DAYS - 1)).strftime("%Y%m%d"))
+    latest = db.find(limit=1)
+    return jsonify({
+        "log_dir": str(live.log_dir.resolve()), "last_scan": live.last_scan, "error": live.error,
+        "today": {"total": ok + nok + inc, "ok": ok, "nok": nok, "incomplete": inc,
+                  "yield_pct": round(100 * ok / (ok + nok), 1) if ok + nok else None},
+        "latest": for_viewer(run_detail(latest[0]["run_id"])) if latest else None,
+        "nok_by_step": [{"step": name, "count": pareto.get(name, 0)} for name, *_ in STEPS] if is_supervisor() else [],
+        "daily": [{"date": d.isoformat(), "ok": by_day.get(d.strftime("%Y%m%d"), {}).get("OK", 0),
+                   "nok": by_day.get(d.strftime("%Y%m%d"), {}).get("NOK", 0)} for d in days],
+    })
+
+
+@app.get("/api/runs")
+def api_runs():
+    limit = max(1, min(request.args.get("limit", MAX_LIST, type=int) or MAX_LIST, MAX_LIST))
+    rows = db.find(request.args.get("q", ""), request.args.get("result", ""), limit)
+    return jsonify({"runs": [for_viewer(summary(r)) for r in rows]})
+
+
+@app.get("/api/runs/<run_id>")
+def api_run(run_id):
+    check_run_id(run_id)
+    d = for_viewer(run_detail(run_id))
+    return jsonify(d) if d else error(f"Run {run_id} not found", 404)
+
+
+@app.post("/api/runs/<run_id>/qr")
+def api_set_qr(run_id):
+    check_run_id(run_id)
+    if db.get(run_id) is None and not live.run_files(run_id):
+        return error(f"Run {run_id} not found", 404)
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict) or not isinstance(body.get("qr"), str):
+        return error('Send JSON {"qr": "<code>"}', 400)
+    try:
+        db.set_qr(run_id, body["qr"])
+    except ValueError as exc:
+        return error(str(exc), 400)
+    live.publish({"run_id": run_id, "result": summary(db.get(run_id))["result"]})
+    return jsonify(for_viewer(summary(db.get(run_id))))
+
+
+_streams = threading.BoundedSemaphore(MAX_STREAMS)
+
+
+@app.get("/api/events")
+def api_events():
+    if not _streams.acquire(blocking=False):
+        return error("Too many live dashboards open; this one falls back to polling", 503)
+
+    def stream():
+        try:
+            last = live.version
+            yield "retry: 3000\n\n"
+            while True:
+                events, last = live.wait(last, SSE_HEARTBEAT_SECONDS)
+                if not events:
+                    yield ": ping\n\n"
+                for e in events:
+                    yield f"event: update\ndata: {json.dumps(e)}\n\n"
+        finally:                    # client gone (detected at next write) -> free the slot
+            _streams.release()
+    return Response(stream(), mimetype="text/event-stream",
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+# ---------- admin ----------
+def is_admin():
+    if ADMIN_PASSWORD:
+        return session.get("admin") is True
+    return request.remote_addr in ("127.0.0.1", "::1")      # no password set: only on the bench PC itself
+
+
+def is_supervisor():
+    """Explicit sign-in only (no 'local PC' shortcut): the bench PC is the operator's screen."""
+    return session.get("supervisor") is True or session.get("admin") is True
+
+
+def supervisor_required(view):
+    @functools.wraps(view)
+    def wrapper(*args, **kwargs):
+        if not is_supervisor():
+            return error("Supervisor login required", 401)
+        return view(*args, **kwargs)
+    return wrapper
+
+
+def admin_required(view):
+    @functools.wraps(view)
+    def wrapper(*args, **kwargs):
+        if not is_admin():
+            return error("Admin login required", 401)
+        return view(*args, **kwargs)
+    return wrapper
+
+
+@app.get("/api/session")
+def user_session():
+    role = "admin" if session.get("admin") else "supervisor" if is_supervisor() else "operator"
+    return jsonify({"role": role, "supervisor_login": bool(SUPERVISOR_PASSWORD or ADMIN_PASSWORD)})
+
+
+@app.post("/api/login")
+def user_login():
+    """One sign-in box: the supervisor password gives supervisor rights, the admin password both."""
+    body = request.get_json(silent=True) or {}
+    password = body.get("password") if isinstance(body, dict) else None
+    if isinstance(password, str) and password:
+        if ADMIN_PASSWORD and hmac.compare_digest(password, ADMIN_PASSWORD):
+            session["admin"] = True
+            return user_session()
+        if SUPERVISOR_PASSWORD and hmac.compare_digest(password, SUPERVISOR_PASSWORD):
+            session["supervisor"] = True
+            return user_session()
+    time.sleep(LOGIN_FAIL_DELAY_SECONDS)
+    if not (SUPERVISOR_PASSWORD or ADMIN_PASSWORD):
+        return error("Supervisor login is not set up: start the server with SUPERVISOR_PASSWORD", 401)
+    return error("Wrong password", 401)
+
+
+@app.post("/api/logout")
+def user_logout():
+    session.clear()
+    return user_session()
+
+
+@app.post("/api/runs/<run_id>/override")
+@supervisor_required
+def api_override(run_id):
+    check_run_id(run_id)
+    row = db.get(run_id)
+    if row is None or row["result"] not in ("OK", "NOK"):
+        return error("Only a finished test (OK or NOK) can be overridden", 409)
+    body = request.get_json(silent=True)
+    fields = ("result", "by", "reason")
+    if not isinstance(body, dict) or not all(isinstance(body.get(k, ""), str) for k in fields):
+        return error('Send JSON {"result": "OK"|"NOK"|"", "by": "<name>", "reason": "<why>"}', 400)
+    try:
+        db.set_override(run_id, *(body.get(k, "") for k in fields))
+    except ValueError as exc:
+        return error(str(exc), 400)
+    logging.getLogger("bench.override").info("run %s: judged %s, override %r by %r: %r", run_id, row["result"],
+                                             body.get("result"), body.get("by"), body.get("reason"))
+    after = summary(db.get(run_id))
+    live.publish({"run_id": run_id, "result": after["result"]})
+    return jsonify(after)
+
+
+@app.get("/api/admin/session")
+def admin_session():
+    return jsonify({"authenticated": is_admin(), "password_required": bool(ADMIN_PASSWORD)})
+
+
+@app.post("/api/admin/login")
+def admin_login():
+    body = request.get_json(silent=True) or {}
+    password = body.get("password") if isinstance(body, dict) else None
+    if not ADMIN_PASSWORD or not isinstance(password, str) or not hmac.compare_digest(password, ADMIN_PASSWORD):
+        time.sleep(LOGIN_FAIL_DELAY_SECONDS)
+        return error("Wrong password" if ADMIN_PASSWORD else "Admin is only available on the bench PC", 401)
+    session["admin"] = True
+    return jsonify({"authenticated": True})
+
+
+@app.post("/api/admin/logout")
+def admin_logout():
+    session.pop("admin", None)
+    return jsonify({"authenticated": False})
+
+
+def settings_json():
+    return {"log_dir": str(live.log_dir),
+            "watch": {"last_scan": live.last_scan, "error": live.error, "runs_in_folder": live.runs_in_folder},
+            "fields": settings.fields_json(live.values)}
+
+
+@app.get("/api/admin/settings")
+@admin_required
+def admin_settings():
+    return jsonify(settings_json())
+
+
+@app.put("/api/admin/settings")
+@admin_required
+def admin_save_settings():
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return error('Send JSON {"log_dir": "...", "values": {...}}', 400)
+    try:
+        saved = settings.save(body.get("log_dir"), body.get("values"))
+    except settings.SettingsError as exc:
+        return jsonify({"error": str(exc), "field": exc.field}), 400
+    live.configure(saved["log_dir"], saved["values"])
+    live.publish({"run_id": "", "result": "", "type": "settings"})
+    logging.getLogger("bench.admin").info("settings saved: folder %s", saved["log_dir"])
+    return jsonify(settings_json())
+
+
+def roots():
+    if os.name == "nt":
+        return [f"{d}:\\" for d in string.ascii_uppercase if os.path.exists(f"{d}:\\")]
+    return ["/", str(Path.home())]
+
+
+@app.get("/api/admin/browse")
+@admin_required
+def admin_browse():
+    raw = request.args.get("path", "").strip()
+    if not raw:
+        return jsonify({"path": "", "parent": None, "dirs": [{"name": r, "path": r} for r in roots()],
+                        "log_files": 0, "runs": 0})
+    folder = Path(raw).expanduser()
+    try:
+        folder = folder.resolve()
+        if not folder.is_dir():
+            raise NotADirectoryError
+        dirs = sorted((d for d in folder.iterdir() if d.is_dir() and not d.name.startswith(".")),
+                      key=lambda d: d.name.lower())[:MAX_BROWSE_DIRS]
+        runs = group_runs(folder)
+    except OSError:                      # missing, not a folder, or no permission
+        return error(f"Not a folder (or no access): {raw}", 400)
+    return jsonify({"path": str(folder), "parent": str(folder.parent) if folder.parent != folder else "",
+                    "dirs": [{"name": d.name, "path": str(d)} for d in dirs],
+                    "log_files": sum(len(f) for f in runs.values()), "runs": len(runs)})
+
+
+@app.post("/api/admin/scan")
+@admin_required
+def admin_scan():
+    live.scan_now()
+    return jsonify({"ok": True})
+
+
+# ---------- exports ----------
+@app.get("/run/<run_id>/report.html")
+@supervisor_required
+def download_report(run_id):
+    check_run_id(run_id)
+    d = run_detail(run_id)
+    if d is None:
+        abort(404)
+    qr = html.escape(d["qr"]) or "not set"
+    o = d["override"]
+    override = (f"<p class='meta'><b>Result overridden to {o['result']}</b> by {html.escape(o['by'])} on "
+                f"{html.escape(o['at'])} (judged {d['judged']}): {html.escape(o['reason'])}</p>") if o else ""
+    why = "".join(f"<li class='nok'>{html.escape(r)}</li>" for r in d["reasons"]) if d["result"] == "NOK" else ""
+    doc = (f"<!doctype html><meta charset='utf-8'><title>Bench report {run_id}</title><style>{CSS}</style>"
+           f"<h1>Gear Test Monitoring &middot; bench test report</h1><p class='meta'>QR code: <b>{qr}</b> &middot; "
+           f"Run {run_id} &middot; Recorded {recorded(run_id)}</p>{override}{f'<h3>Why NOK</h3><ul>{why}</ul>' if why else ''}"
+           f"{section_html(run_id, d['result'], d['steps'], d['header'])}")
+    return Response(doc, mimetype="text/html",
+                    headers={"Content-Disposition": f"attachment; filename=bench_report_{run_id}.html"})
+
+
+def safe_cell(value):
+    """Stop Excel treating QR text like '=cmd' as a formula."""
+    text = str(value)
+    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
+
+
+@app.get("/export.csv")
+@supervisor_required
+def export_csv():
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["run_id", "qr_code", "result", "judged_result", "override_by", "override_reason", "override_at",
+                "recorded", "checked_at", "files", "reasons"] + [s[0] for s in STEPS])
+    for r in db.find(request.args.get("q", ""), request.args.get("result", "")):
+        steps = {f"{s['no']} {s['name']}": {True: "OK", False: "; ".join(c["text"] for c in s["checks"]), None: "waiting"}[s["ok"]]
+                 for s in json.loads(r["steps"])}
+        w.writerow([safe_cell(v) for v in [r["run_id"], r["qr"], summary(r)["result"], r["result"], r["override_by"],
+                                           r["override_reason"], r["override_at"], recorded(r["run_id"]), r["checked_at"],
+                                           f"{r['files_present']}/{len(STEPS)}", r["reasons"]]]
+                   + [safe_cell(steps.get(s[0], "")) for s in STEPS])
+    # utf-8-sig so Excel opens it with the right encoding
+    return Response(out.getvalue().encode("utf-8-sig"), mimetype="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=bench_results.csv"})
+
+
+def main():
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    if not SUPERVISOR_PASSWORD:
+        logging.warning("SUPERVISOR_PASSWORD not set: nobody can see step details except via ADMIN_PASSWORD")
+    live.start()
+    host, port = os.environ.get("HOST", "127.0.0.1"), int(os.environ.get("PORT", "8000"))
+    try:
+        from waitress import serve     # production server on the factory PC
+    except ImportError:
+        logging.warning("waitress not installed; using Flask dev server")
+        app.run(host=host, port=port, threaded=True)
+        return
+    # every open dashboard holds one thread for its live event stream
+    serve(app, host=host, port=port, threads=MAX_STREAMS + 16)
+
+
+if __name__ == "__main__":
+    main()

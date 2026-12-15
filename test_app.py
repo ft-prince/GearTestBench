@@ -1,0 +1,342 @@
+import os
+import shutil
+import time
+from pathlib import Path
+
+import pytest
+
+import app
+import db
+import live
+import settings
+from report import judge_steps, reasons
+
+SAMPLE = Path(__file__).parent / "sample_logs"
+RUN = "20260810_160925"
+HOUR = 3600
+# Marelli's logs are client data and are not in the public repo; these tests run only where they exist.
+pytestmark = pytest.mark.skipif(not SAMPLE.is_dir(), reason="sample_logs/ (client data) not present")
+STRICT = {**settings.DEFAULTS, "pressure_dip_max_ms": 50}   # the sample's 100 ms dip in step 6 -> NOK
+
+
+def as_supervisor(client):
+    with client.session_transaction() as sess:
+        sess["supervisor"] = True
+    return client
+
+
+def setup(tmp_path, monkeypatch, drop=(), age=HOUR, role="supervisor", values=STRICT):
+    """Copy the sample run into a temp log folder, files last written `age` seconds ago."""
+    logs = tmp_path / "logs"
+    shutil.copytree(SAMPLE, logs)
+    for prefix in drop:
+        (logs / f"{prefix}_{RUN}.xls").unlink()
+    touch(logs, age)
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "bench.db"))
+    monkeypatch.setattr(app, "live", live.Live(logs, values))
+    live.build_detail.cache_clear()
+    client = app.app.test_client()
+    return logs, as_supervisor(client) if role == "supervisor" else client
+
+
+def touch(folder, age):
+    t = time.time() - age
+    for p in Path(folder).iterdir():
+        os.utime(p, (t, t))
+
+
+def test_reasons_name_file_sheet_and_value():
+    steps = judge_steps(RUN, {})
+    lines = reasons(steps)
+    assert len(lines) == 7
+    assert lines[3] == f"Step 4 Clutch sequence | Clutch Sequence_{RUN}.xls | sheet Loop 1 DAQlist 1 | log file missing"
+
+
+def test_sample_run_is_nok_with_reason(tmp_path, monkeypatch):
+    _, client = setup(tmp_path, monkeypatch)
+    app.live.scan()
+    run = client.get("/api/runs").get_json()["runs"][0]
+    assert run["result"] == "NOK" and run["files_present"] == 7
+    assert run["reasons"][0].startswith("Step 6 8_4 cycle |") and "PHydFilV: 2700 readings" in run["reasons"][0]
+    detail = client.get(f"/api/runs/{RUN}").get_json()
+    assert [s["ok"] for s in detail["steps"]] == [True, True, True, True, True, False, True]
+    assert detail["steps"][5]["charts_svg"][0].startswith("<svg")
+    assert detail["header"]["EcuType"]
+
+
+def test_live_run_incomplete_then_nok_when_file_never_arrives(tmp_path, monkeypatch):
+    logs, client = setup(tmp_path, monkeypatch, drop=["Clutch Sequence"], age=60, values=settings.DEFAULTS)
+    app.live.scan()
+    detail = client.get(f"/api/runs/{RUN}").get_json()
+    assert detail["result"] == "INCOMPLETE"
+    assert detail["steps"][3]["ok"] is None and detail["steps"][3]["present"] is False
+    assert detail["steps"][0]["ok"] is True                  # arrived steps are judged live
+    version = app.live.version
+    touch(logs, app.live.missing_after_seconds + 60)             # the clutch file never came
+    app.live.scan()
+    run = client.get(f"/api/runs/{RUN}").get_json()
+    assert run["result"] == "NOK"
+    assert any(f"Clutch Sequence_{RUN}.xls" in r and "log file missing" in r for r in run["reasons"])
+    events, _ = app.live.wait(version, timeout=0)
+    assert events[-1]["run_id"] == RUN and events[-1]["result"] == "NOK"
+
+
+def test_file_still_being_written_is_not_judged(tmp_path, monkeypatch):
+    logs, client = setup(tmp_path, monkeypatch, age=0)
+    app.live.scan()
+    assert db.get(RUN) is None                               # everything younger than SETTLE_SECONDS
+
+
+def test_qr_save_search_and_export(tmp_path, monkeypatch):
+    _, client = setup(tmp_path, monkeypatch)
+    app.live.scan()
+    resp = client.post(f"/api/runs/{RUN}/qr", json={"qr": "GB-0042"})
+    assert resp.status_code == 200 and resp.get_json()["qr"] == "GB-0042"
+    assert client.get("/api/runs?q=GB-0042").get_json()["runs"][0]["run_id"] == RUN
+    assert client.get("/api/runs?q=GB-9999").get_json()["runs"] == []
+    assert client.get("/api/runs?result=OK").get_json()["runs"] == []
+    csv_text = client.get("/export.csv?q=GB-0042").data.decode("utf-8-sig")
+    assert csv_text.splitlines()[0].startswith("run_id,qr_code,result")
+    assert "GB-0042" in csv_text and "PHydFilV" in csv_text
+    live.build_detail.cache_clear()                          # rejudging keeps the QR code
+    app.live = live.Live(app.live.log_dir)
+    db.query("UPDATE runs SET files_present = 0")            # force a re-judge
+    app.live.scan()
+    assert db.get(RUN)["qr"] == "GB-0042"
+
+
+def test_bad_qr_rejected_and_formula_escaped(tmp_path, monkeypatch):
+    _, client = setup(tmp_path, monkeypatch)
+    assert client.post(f"/api/runs/{RUN}/qr", json={"qr": "x" * 101}).status_code == 400
+    assert client.post(f"/api/runs/{RUN}/qr", data="nope").status_code == 400
+    client.post(f"/api/runs/{RUN}/qr", json={"qr": "=HYPERLINK(1)"})
+    assert "'=HYPERLINK(1)" in client.get("/export.csv").data.decode("utf-8-sig")
+
+
+def test_summary_and_report(tmp_path, monkeypatch):
+    _, client = setup(tmp_path, monkeypatch)
+    app.live.scan()
+    s = client.get("/api/summary").get_json()
+    assert len(s["daily"]) == app.TREND_DAYS and len(s["nok_by_step"]) == 7
+    assert s["latest"]["run_id"] == RUN and s["error"] is None
+    assert client.get(f"/run/{RUN}/report.html").status_code == 200
+    assert client.get("/api/runs/20990101_000000").status_code == 404
+    assert client.get("/api/runs/../etc").status_code == 404
+
+
+def test_phantom_runs_and_bad_limits_rejected(tmp_path, monkeypatch):
+    _, client = setup(tmp_path, monkeypatch)
+    app.live.scan()
+    assert client.post("/api/runs/20990101_000000/qr", json={"qr": "X"}).status_code == 404   # no such run
+    assert client.post("/api/runs/20261399_999999/qr", json={"qr": "X"}).status_code == 404   # impossible date
+    assert client.get("/api/runs/２０２６０８１０_１６０９２５").status_code == 404             # non-ASCII digits
+    assert len(client.get("/api/runs?limit=-5").get_json()["runs"]) == 1
+    assert client.get("/api/summary").status_code == 200
+
+
+def test_transient_read_error_is_retried_not_stored(tmp_path, monkeypatch):
+    _, client = setup(tmp_path, monkeypatch)
+    real = live.judge_steps
+    monkeypatch.setattr(live, "judge_steps", lambda *a, **k: [
+        {**s, "ok": False, "checks": [{"ok": False, "text": "cannot read x.xls: locked"}]} for s in real(*a, **k)])
+    app.live.scan()
+    assert db.get(RUN) is None                                   # first failure: retry, don't store NOK
+    monkeypatch.setattr(live, "judge_steps", real)
+    app.live.scan()
+    assert db.get(RUN)["result"] == "NOK" and db.get(RUN)["reasons"].startswith("Step 6")
+
+
+def admin_client(tmp_path, monkeypatch, password="s3cret"):
+    logs, client = setup(tmp_path, monkeypatch, role="operator")
+    monkeypatch.setattr(app, "ADMIN_PASSWORD", password)
+    monkeypatch.setattr(app, "LOGIN_FAIL_DELAY_SECONDS", 0)
+    return logs, client
+
+
+def all_values(client):
+    return {f["key"]: f["value"] for f in client.get("/api/admin/settings").get_json()["fields"]}
+
+
+def test_admin_requires_password_when_set(tmp_path, monkeypatch):
+    _, client = admin_client(tmp_path, monkeypatch)
+    assert client.get("/api/admin/session").get_json() == {"authenticated": False, "password_required": True}
+    assert client.get("/api/admin/settings").status_code == 401
+    assert client.get("/api/admin/browse").status_code == 401
+    assert client.post("/api/admin/login", json={"password": "nope"}).status_code == 401
+    assert client.post("/api/admin/login", json={"password": "s3cret"}).status_code == 200
+    assert client.get("/api/admin/settings").status_code == 200
+    client.post("/api/admin/logout")
+    assert client.get("/api/admin/settings").status_code == 401
+
+
+def test_admin_without_password_is_local_only(tmp_path, monkeypatch):
+    _, client = admin_client(tmp_path, monkeypatch, password="")
+    assert client.get("/api/admin/settings").status_code == 200                        # test client = 127.0.0.1
+    remote = client.get("/api/admin/settings", environ_base={"REMOTE_ADDR": "10.0.0.5"})
+    assert remote.status_code == 401
+
+
+def test_changing_limit_rejudges_runs(tmp_path, monkeypatch):
+    logs, client = admin_client(tmp_path, monkeypatch, password="")
+    app.live.scan()
+    assert db.get(RUN)["result"] == "NOK"                    # 100 ms dip, 50 ms allowed
+    values = {**all_values(client), "pressure_dip_max_ms": 300}
+    resp = client.put("/api/admin/settings", json={"log_dir": str(logs), "values": values})
+    assert resp.status_code == 200
+    app.live.scan()
+    assert db.get(RUN)["result"] == "OK"
+    assert client.get(f"/api/runs/{RUN}").get_json()["result"] == "OK"
+    assert settings.load("x")["values"]["pressure_dip_max_ms"] == 300
+
+
+def test_settings_validation(tmp_path, monkeypatch):
+    logs, client = admin_client(tmp_path, monkeypatch, password="")
+    good = all_values(client)
+    bad = client.put("/api/admin/settings", json={"log_dir": str(logs), "values": {**good, "pressure_min": 60}})
+    assert bad.status_code == 400 and bad.get_json()["field"] == "pressure_min"
+    bad = client.put("/api/admin/settings", json={"log_dir": str(logs), "values": {**good, "max_gear_errors": "5"}})
+    assert bad.get_json()["field"] == "max_gear_errors"
+    bad = client.put("/api/admin/settings", json={"log_dir": str(tmp_path / "nope"), "values": good})
+    assert bad.status_code == 400 and bad.get_json()["field"] == "log_dir"
+
+
+def test_folder_browser_and_switch(tmp_path, monkeypatch):
+    logs, client = admin_client(tmp_path, monkeypatch, password="")
+    b = client.get(f"/api/admin/browse?path={tmp_path}").get_json()
+    assert {"name": "logs", "path": str(logs.resolve())} in b["dirs"]
+    b = client.get(f"/api/admin/browse?path={logs}").get_json()
+    assert b["runs"] == 1 and b["log_files"] == 7 and b["parent"] == str(tmp_path.resolve())
+    assert client.get("/api/admin/browse").get_json()["dirs"]                       # roots
+    assert client.get(f"/api/admin/browse?path={tmp_path / 'nope'}").status_code == 400
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    client.put("/api/admin/settings", json={"log_dir": str(empty), "values": all_values(client)})
+    assert app.live.log_dir == empty.resolve()
+    app.live.scan()
+    assert app.live.runs_in_folder == 0
+
+
+DEC = Path(__file__).parent / "samples_dec2026"
+
+
+def dec_setup(tmp_path, monkeypatch):
+    if not DEC.is_dir():
+        pytest.skip("samples_dec2026/ (client data) not present")
+    logs = tmp_path / "logs"                       # like MMARTE's folder: <serial>/AA/*.xls side by side
+    for kit in DEC.glob("*/*"):
+        shutil.copytree(kit, logs / kit.name)
+    t = time.time() - 2 * HOUR                     # all written long ago: missing files count as missing
+    for f in logs.rglob("*.xls"):
+        os.utime(f, (t, t))
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "bench.db"))
+    monkeypatch.setattr(app, "live", live.Live(logs))
+    live.build_detail.cache_clear()
+    return logs, as_supervisor(app.app.test_client())
+
+
+def test_marelli_dec_samples_through_the_live_watcher(tmp_path, monkeypatch):
+    _, client = dec_setup(tmp_path, monkeypatch)
+    app.live.scan()
+    runs = {r["qr"]: r for r in client.get("/api/runs").get_json()["runs"]}
+    assert len(runs) == 11
+    good = [q for q in runs if q != "94G337111M2ASY0069587"]
+    assert all(runs[q]["result"] == "OK" and runs[q]["files_present"] == 7 for q in good)
+    bad = runs["94G337111M2ASY0069587"]                 # serial taken from the folder name
+    assert bad["result"] == "NOK"
+    assert any("Pressure discharge" in r and "end value 2.4" in r for r in bad["reasons"])
+    assert client.get("/api/runs?q=94G3370DEM2").get_json()["runs"][0]["qr"] == "94G3370DEM2ASY0069587"
+
+
+def test_typed_qr_is_not_overwritten_by_folder_serial(tmp_path, monkeypatch):
+    _, client = dec_setup(tmp_path, monkeypatch)
+    app.live.scan()
+    run_id = client.get("/api/runs?q=94G33506F").get_json()["runs"][0]["run_id"]
+    client.post(f"/api/runs/{run_id}/qr", json={"qr": "TYPED-1"})
+    db.query("UPDATE runs SET files_present = 0")
+    app.live = live.Live(app.live.log_dir)
+    app.live.scan()
+    assert db.get(run_id)["qr"] == "TYPED-1"
+
+
+def test_operator_sees_only_ok_nok(tmp_path, monkeypatch):
+    _, client = setup(tmp_path, monkeypatch, role="operator")
+    app.live.scan()
+    run = client.get("/api/runs").get_json()["runs"][0]
+    assert run["result"] == "NOK" and run["reasons"] == []
+    detail = client.get(f"/api/runs/{RUN}").get_json()
+    assert detail["result"] == "NOK" and detail["steps"] == [] and detail["reasons"] == [] and detail["header"] == {}
+    s = client.get("/api/summary").get_json()
+    assert s["nok_by_step"] == [] and s["latest"]["steps"] == []
+    assert client.get(f"/run/{RUN}/report.html").status_code == 401
+    assert client.get("/export.csv").status_code == 401
+    assert client.post(f"/api/runs/{RUN}/qr", json={"qr": "GB-1"}).status_code == 200   # operator scans the QR
+    assert client.post(f"/api/runs/{RUN}/override", json={"result": "OK", "by": "x", "reason": "y"}).status_code == 401
+
+
+def test_supervisor_login(tmp_path, monkeypatch):
+    _, client = setup(tmp_path, monkeypatch, role="operator")
+    monkeypatch.setattr(app, "SUPERVISOR_PASSWORD", "sup")
+    monkeypatch.setattr(app, "ADMIN_PASSWORD", "adm")
+    monkeypatch.setattr(app, "LOGIN_FAIL_DELAY_SECONDS", 0)
+    assert client.get("/api/session").get_json() == {"role": "operator", "supervisor_login": True}
+    assert client.post("/api/login", json={"password": "nope"}).status_code == 401
+    assert client.post("/api/login", json={"password": "sup"}).get_json()["role"] == "supervisor"
+    app.live.scan()
+    assert client.get(f"/api/runs/{RUN}").get_json()["steps"]
+    assert client.get("/api/admin/settings").status_code == 401        # supervisor is not admin
+    client.post("/api/logout")
+    assert client.get(f"/api/runs/{RUN}").get_json()["steps"] == []
+    assert client.post("/api/login", json={"password": "adm"}).get_json()["role"] == "admin"
+    assert client.get(f"/api/runs/{RUN}").get_json()["steps"]          # admin is also supervisor
+
+
+def test_supervisor_login_not_set_up(tmp_path, monkeypatch):
+    _, client = setup(tmp_path, monkeypatch, role="operator")
+    monkeypatch.setattr(app, "SUPERVISOR_PASSWORD", "")
+    monkeypatch.setattr(app, "ADMIN_PASSWORD", "")
+    monkeypatch.setattr(app, "LOGIN_FAIL_DELAY_SECONDS", 0)
+    resp = client.post("/api/login", json={"password": ""})
+    assert resp.status_code == 401 and "SUPERVISOR_PASSWORD" in resp.get_json()["error"]
+    assert client.get("/api/session").get_json()["role"] == "operator"   # no local-PC shortcut for details
+
+
+def test_supervisor_override_and_clear(tmp_path, monkeypatch):
+    _, client = setup(tmp_path, monkeypatch)
+    app.live.scan()
+    url = f"/api/runs/{RUN}/override"
+    assert client.post(url, json={"result": "OK", "by": "", "reason": "x"}).status_code == 400      # name needed
+    assert client.post(url, json={"result": "OK", "by": "Test Supervisor", "reason": ""}).status_code == 400
+    assert client.post(url, json={"result": "MAYBE", "by": "a", "reason": "b"}).status_code == 400
+    resp = client.post(url, json={"result": "OK", "by": "Test Supervisor", "reason": "Dip is sensor noise, retest OK"})
+    assert resp.status_code == 200
+    run = client.get(f"/api/runs/{RUN}").get_json()
+    assert run["result"] == "OK" and run["judged"] == "NOK" and run["override"]["by"] == "Test Supervisor"
+    assert client.get("/api/runs?result=OK").get_json()["runs"][0]["run_id"] == RUN
+    db.query("UPDATE runs SET files_present = 0")            # re-judge keeps the override
+    app.live = live.Live(app.live.log_dir, STRICT)
+    app.live.scan()
+    assert client.get(f"/api/runs/{RUN}").get_json()["result"] == "OK"
+    csv_text = client.get("/export.csv").data.decode("utf-8-sig")
+    assert "Test Supervisor" in csv_text and "Dip is sensor noise" in csv_text
+    assert "overridden to OK" in client.get(f"/run/{RUN}/report.html").data.decode()
+    assert client.post(url, json={"result": ""}).status_code == 200                                # clear
+    assert client.get(f"/api/runs/{RUN}").get_json()["result"] == "NOK"
+
+
+def test_incomplete_run_cannot_be_overridden(tmp_path, monkeypatch):
+    _, client = setup(tmp_path, monkeypatch, drop=["Clutch Sequence"], age=60, values=settings.DEFAULTS)
+    app.live.scan()
+    resp = client.post(f"/api/runs/{RUN}/override", json={"result": "OK", "by": "a", "reason": "b"})
+    assert resp.status_code == 409
+
+
+def test_failed_step_shows_nok_before_the_other_files_arrive(tmp_path, monkeypatch):
+    logs, client = dec_setup(tmp_path, monkeypatch)
+    t = time.time() - 60                                    # NG kit's discharge file just arrived
+    for f in (logs / "94G337111M2ASY0069587").rglob("*.xls"):
+        os.utime(f, (t, t))
+    app.live.scan()
+    run = client.get("/api/runs?q=94G337111M2").get_json()["runs"][0]
+    assert run["result"] == "NOK" and run["files_present"] == 1
+    assert any("end value 2.4" in r for r in run["reasons"])
+    assert not any("log file missing" in r for r in run["reasons"])   # not final yet: others still awaited
