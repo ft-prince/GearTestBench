@@ -12,22 +12,22 @@ if not exist ".venv\Scripts\python.exe" (
   ".venv\Scripts\python.exe" -m pip install --quiet -r requirements.txt || goto :fail
 )
 
-if not exist "bench_config.bat" (
-  for /f %%k in ('".venv\Scripts\python.exe" -c "import secrets; print(secrets.token_hex(32))"') do set KEY=%%k
-  (
-    echo rem Gear Test Monitoring settings. Change both passwords, then run start_bench.bat again.
-    echo set SUPERVISOR_PASSWORD=change-me-supervisor
-    echo set ADMIN_PASSWORD=change-me-admin
-    echo set SECRET_KEY=%KEY%
-    echo rem 127.0.0.1 = this PC only. 0.0.0.0 = also other PCs on the shop-floor network.
-    echo set HOST=127.0.0.1
-    echo set PORT=8000
-  ) > bench_config.bat
-  echo.
-  echo Created bench_config.bat. Open it, set the supervisor and admin passwords, then run start_bench.bat again.
-  notepad bench_config.bat
-  exit /b 0
-)
+if exist "bench_config.bat" goto :configured
+rem Not inside ( ) on purpose: cmd expands %KEY% in a block before the line that sets it runs.
+for /f %%k in ('".venv\Scripts\python.exe" -c "import secrets; print(secrets.token_hex(32))"') do set KEY=%%k
+> bench_config.bat echo rem Gear Test Monitoring settings. Change both passwords, then run start_bench.bat again.
+>> bench_config.bat echo set SUPERVISOR_PASSWORD=change-me-supervisor
+>> bench_config.bat echo set ADMIN_PASSWORD=change-me-admin
+>> bench_config.bat echo set SECRET_KEY=%KEY%
+>> bench_config.bat echo rem 127.0.0.1 = this PC only. 0.0.0.0 = also other PCs on the shop-floor network.
+>> bench_config.bat echo set HOST=127.0.0.1
+>> bench_config.bat echo set PORT=8000
+echo.
+echo Created bench_config.bat. Open it, set the supervisor and admin passwords, then run start_bench.bat again.
+notepad bench_config.bat
+exit /b 0
+
+:configured
 call bench_config.bat
 findstr /c:"change-me" bench_config.bat >nul && (
   echo Set real passwords in bench_config.bat first.
