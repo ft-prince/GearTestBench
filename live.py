@@ -175,7 +175,7 @@ class Live:
     def scan(self):
         log_dir = self.log_dir                            # admin may switch folders mid-scan
         if not log_dir.is_dir():
-            self.error = f"Log folder not found: {log_dir}"
+            self.error = f"Log folder not found: {log_dir}. Admin: choose the folder MMARTE saves its logs to."
             return
         self.error = None
         now = time.time()

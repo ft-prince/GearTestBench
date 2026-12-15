@@ -348,7 +348,45 @@ function updateScanMeta(summary) {
   document.getElementById("scan-meta").textContent = parts.join(" · ");
 }
 
+/* Operator screen: one big verdict for the kit on the bench, nothing else (Marelli, Dec 2026). */
+function operatorView() {
+  async function refresh() {
+    const summary = await api("/api/summary");
+    const run = summary.latest;
+    if (!run) {
+      setView(el("section", { class: "card operator-screen pending" }, [
+        el("p", { class: "operator-wait", text: "Waiting for the first test…" }),
+      ]));
+      return summary.error || null;
+    }
+    noteResult(run.run_id, run.result);
+    const s = statusOf(run.result);
+    const word = { OK: "OK", NOK: "NOK", INCOMPLETE: "Testing…" }[run.result] || "Testing…";
+    setView(el("section", { class: `card operator-screen ${s.cls}${flashClass(run.run_id)}`, role: "status", "aria-live": "polite" }, [
+      el("div", { class: "operator-verdict" }, [icon(s.icon), el("span", { text: word })]),
+      el("dl", { class: "operator-meta" }, [
+        el("dt", { text: "Kit serial" }), el("dd", { class: "qr-code", text: run.qr || "—" }),
+        el("dt", { text: "Recorded" }), el("dd", { text: run.recorded || "—" }),
+      ]),
+    ]));
+    return summary.error || null;
+  }
+  return { name: "dashboard", refresh };
+}
+
+function supervisorOnly(name, title) {
+  async function refresh() {
+    setView(el("h1", { class: "page-title", text: title }),
+      card("Supervisor sign-in needed", el("p", {}, [
+        "This page is for supervisors and admins. ",
+        el("a", { href: "#/login", text: "Sign in" }),
+      ])));
+  }
+  return { name, refresh };
+}
+
 function dashboardView() {
+  if (!isSupervisor()) return operatorView();
   async function refresh() {
     const [summary, list] = await Promise.all([api("/api/summary"), api(`/api/runs?limit=${RECENT_LIMIT}`)]);
     if (summary.latest) noteResult(summary.latest.run_id, summary.latest.result);
@@ -374,6 +412,7 @@ function dashboardView() {
 /* ---------- register ---------- */
 
 function registerView() {
+  if (!isSupervisor()) return supervisorOnly("runs", "Test register");
   const reg = state.register;
   const results = el("div", { class: "register-results", "aria-live": "polite" });
   const exportLink = el("a", { class: "btn btn-secondary", text: "Export to Excel (CSV)" });
@@ -607,7 +646,9 @@ function detailView(runId) {
     }
     if (!parts.form) {
       parts.form = qrForm(run, renderRun);
-      const back = el("a", { class: "back", href: "#/runs" }, [icon("left"), " Back to register"]);
+      const back = isSupervisor()
+        ? el("a", { class: "back", href: "#/runs" }, [icon("left"), " Back to register"])
+        : el("a", { class: "back", href: "#/" }, [icon("left"), " Back"]);
       if (isSupervisor()) {
         setView(back, parts.banner, el("div", { class: "grid-2" }, [parts.meta, card("Gearbox identity", parts.form)]),
           parts.override, parts.why, parts.steps);
@@ -635,6 +676,8 @@ async function loadSession() {
   }
   const link = document.getElementById("nav-login");
   link.textContent = isSupervisor() ? `${state.role === "admin" ? "Admin" : "Supervisor"} · sign out` : "Supervisor sign-in";
+  document.querySelector('.nav a[data-route="runs"]').hidden = !isSupervisor();
+  document.getElementById("scan-meta").hidden = !isSupervisor();
 }
 
 function loginView() {

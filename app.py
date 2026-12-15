@@ -110,6 +110,20 @@ def error(message, status):
     return jsonify({"error": message}), status
 
 
+def is_supervisor():
+    """Explicit sign-in only (no 'local PC' shortcut): the bench PC is the operator's screen."""
+    return session.get("supervisor") is True or session.get("admin") is True
+
+
+def supervisor_required(view):
+    @functools.wraps(view)
+    def wrapper(*args, **kwargs):
+        if not is_supervisor():
+            return error("Supervisor login required", 401)
+        return view(*args, **kwargs)
+    return wrapper
+
+
 # ---------- pages ----------
 @app.get("/")
 def index():
@@ -125,6 +139,9 @@ def old_run_link(run_id):
 # ---------- API ----------
 @app.get("/api/summary")
 def api_summary():
+    latest = db.find(limit=1)
+    if not is_supervisor():      # operator screen: the latest verdict only, no counts, trends or folder
+        return jsonify({"error": live.error, "latest": for_viewer(run_detail(latest[0]["run_id"])) if latest else None})
     today = datetime.date.today()
     first = today - datetime.timedelta(days=TREND_DAYS - 1)
     by_day = db.counts_by_day(first.strftime("%Y%m%d"))
@@ -132,19 +149,19 @@ def api_summary():
     ok, nok, inc = t.get("OK", 0), t.get("NOK", 0), t.get("INCOMPLETE", 0)
     days = [first + datetime.timedelta(days=i) for i in range(TREND_DAYS)]
     pareto = db.nok_steps((today - datetime.timedelta(days=PARETO_DAYS - 1)).strftime("%Y%m%d"))
-    latest = db.find(limit=1)
     return jsonify({
         "log_dir": str(live.log_dir.resolve()), "last_scan": live.last_scan, "error": live.error,
         "today": {"total": ok + nok + inc, "ok": ok, "nok": nok, "incomplete": inc,
                   "yield_pct": round(100 * ok / (ok + nok), 1) if ok + nok else None},
-        "latest": for_viewer(run_detail(latest[0]["run_id"])) if latest else None,
-        "nok_by_step": [{"step": name, "count": pareto.get(name, 0)} for name, *_ in STEPS] if is_supervisor() else [],
+        "latest": run_detail(latest[0]["run_id"]) if latest else None,
+        "nok_by_step": [{"step": name, "count": pareto.get(name, 0)} for name, *_ in STEPS],
         "daily": [{"date": d.isoformat(), "ok": by_day.get(d.strftime("%Y%m%d"), {}).get("OK", 0),
                    "nok": by_day.get(d.strftime("%Y%m%d"), {}).get("NOK", 0)} for d in days],
     })
 
 
 @app.get("/api/runs")
+@supervisor_required
 def api_runs():
     limit = max(1, min(request.args.get("limit", MAX_LIST, type=int) or MAX_LIST, MAX_LIST))
     rows = db.find(request.args.get("q", ""), request.args.get("result", ""), limit)
@@ -203,20 +220,6 @@ def is_admin():
     if ADMIN_PASSWORD:
         return session.get("admin") is True
     return request.remote_addr in ("127.0.0.1", "::1")      # no password set: only on the bench PC itself
-
-
-def is_supervisor():
-    """Explicit sign-in only (no 'local PC' shortcut): the bench PC is the operator's screen."""
-    return session.get("supervisor") is True or session.get("admin") is True
-
-
-def supervisor_required(view):
-    @functools.wraps(view)
-    def wrapper(*args, **kwargs):
-        if not is_supervisor():
-            return error("Supervisor login required", 401)
-        return view(*args, **kwargs)
-    return wrapper
 
 
 def admin_required(view):

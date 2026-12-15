@@ -261,12 +261,12 @@ def test_typed_qr_is_not_overwritten_by_folder_serial(tmp_path, monkeypatch):
 def test_operator_sees_only_ok_nok(tmp_path, monkeypatch):
     _, client = setup(tmp_path, monkeypatch, role="operator")
     app.live.scan()
-    run = client.get("/api/runs").get_json()["runs"][0]
-    assert run["result"] == "NOK" and run["reasons"] == []
+    assert client.get("/api/runs").status_code == 401                     # no test register for operators
     detail = client.get(f"/api/runs/{RUN}").get_json()
     assert detail["result"] == "NOK" and detail["steps"] == [] and detail["reasons"] == [] and detail["header"] == {}
     s = client.get("/api/summary").get_json()
-    assert s["nok_by_step"] == [] and s["latest"]["steps"] == []
+    assert set(s) == {"error", "latest"}                                    # no counts, trend, pareto or folder
+    assert s["latest"]["result"] == "NOK" and s["latest"]["steps"] == [] and s["latest"]["reasons"] == []
     assert client.get(f"/run/{RUN}/report.html").status_code == 401
     assert client.get("/export.csv").status_code == 401
     assert client.post(f"/api/runs/{RUN}/qr", json={"qr": "GB-1"}).status_code == 200   # operator scans the QR

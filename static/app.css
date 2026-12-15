@@ -401,3 +401,20 @@ tr.flash { animation: rowflash 1.2s ease-out 3; }
 }
 .override-actions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
 .operator-note { color: var(--muted, #6b7280); }
+
+/* operator screen: one verdict, readable from across the bench */
+.operator-screen { text-align: center; padding: 48px 24px; border-width: 3px; }
+.operator-screen.ok { border-color: var(--ok, #1e8e4e); background: #eaf7ef; }
+.operator-screen.nok { border-color: var(--nok, #c62828); background: #fdecec; }
+.operator-screen.pending { border-color: #b7791f; background: #fff8e8; }
+.operator-verdict { display: inline-flex; align-items: center; gap: .3em; font-size: clamp(5rem, 16vw, 12rem);
+  font-weight: 800; line-height: 1; }
+.operator-verdict .icon { width: .8em; height: .8em; }
+.operator-screen.ok .operator-verdict { color: var(--ok, #1e8e4e); }
+.operator-screen.nok .operator-verdict { color: var(--nok, #c62828); }
+.operator-screen.pending .operator-verdict { color: #b7791f; font-size: clamp(3rem, 9vw, 7rem); }
+.operator-meta { display: grid; grid-template-columns: auto auto; justify-content: center; gap: 6px 18px; margin: 32px 0 0;
+  font-size: 1.4rem; }
+.operator-meta dt { color: var(--muted, #6b7280); text-align: right; }
+.operator-meta dd { margin: 0; text-align: left; font-weight: 700; }
+.operator-wait { font-size: 2rem; margin: 0; }
