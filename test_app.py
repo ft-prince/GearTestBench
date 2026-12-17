@@ -13,6 +13,7 @@ from report import judge_steps, reasons
 
 SAMPLE = Path(__file__).parent / "sample_logs"
 RUN = "20260810_160925"
+KEY = f"{RUN}-1"                  # run key = MMARTE timestamp + bench id
 HOUR = 3600
 STRICT = {**settings.DEFAULTS, "pressure_dip_max_ms": 50}   # the sample's 100 ms dip in step 6 -> NOK
 
@@ -39,6 +40,10 @@ def setup(tmp_path, monkeypatch, drop=(), age=HOUR, role="supervisor", values=ST
     return logs, as_supervisor(client) if role == "supervisor" else client
 
 
+def one(folder):
+    return [{"id": "1", "name": "Bench 1", "log_dir": str(folder)}]
+
+
 def touch(folder, age):
     t = time.time() - age
     for p in Path(folder).iterdir():
@@ -58,7 +63,7 @@ def test_sample_run_is_nok_with_reason(tmp_path, monkeypatch):
     run = client.get("/api/runs").get_json()["runs"][0]
     assert run["result"] == "NOK" and run["files_present"] == 7
     assert run["reasons"][0].startswith("Step 6 8_4 cycle |") and "PHydFilV: 2700 readings" in run["reasons"][0]
-    detail = client.get(f"/api/runs/{RUN}").get_json()
+    detail = client.get(f"/api/runs/{KEY}").get_json()
     assert [s["ok"] for s in detail["steps"]] == [True, True, True, True, True, False, True]
     assert detail["steps"][5]["charts_svg"][0].startswith("<svg")
     assert detail["header"]["EcuType"]
@@ -67,49 +72,49 @@ def test_sample_run_is_nok_with_reason(tmp_path, monkeypatch):
 def test_live_run_incomplete_then_nok_when_file_never_arrives(tmp_path, monkeypatch):
     logs, client = setup(tmp_path, monkeypatch, drop=["Clutch Sequence"], age=60, values=settings.DEFAULTS)
     app.live.scan()
-    detail = client.get(f"/api/runs/{RUN}").get_json()
+    detail = client.get(f"/api/runs/{KEY}").get_json()
     assert detail["result"] == "INCOMPLETE"
     assert detail["steps"][3]["ok"] is None and detail["steps"][3]["present"] is False
     assert detail["steps"][0]["ok"] is True                  # arrived steps are judged live
     version = app.live.version
     touch(logs, app.live.missing_after_seconds + 60)             # the clutch file never came
     app.live.scan()
-    run = client.get(f"/api/runs/{RUN}").get_json()
+    run = client.get(f"/api/runs/{KEY}").get_json()
     assert run["result"] == "NOK"
     assert any(f"Clutch Sequence_{RUN}.xls" in r and "log file missing" in r for r in run["reasons"])
     events, _ = app.live.wait(version, timeout=0)
-    assert events[-1]["run_id"] == RUN and events[-1]["result"] == "NOK"
+    assert events[-1]["run_id"] == KEY and events[-1]["result"] == "NOK"
 
 
 def test_file_still_being_written_is_not_judged(tmp_path, monkeypatch):
     logs, client = setup(tmp_path, monkeypatch, age=0)
     app.live.scan()
-    assert db.get(RUN) is None                               # everything younger than SETTLE_SECONDS
+    assert db.get(KEY) is None                               # everything younger than SETTLE_SECONDS
 
 
 def test_qr_save_search_and_export(tmp_path, monkeypatch):
     _, client = setup(tmp_path, monkeypatch)
     app.live.scan()
-    resp = client.post(f"/api/runs/{RUN}/qr", json={"qr": "GB-0042"})
+    resp = client.post(f"/api/runs/{KEY}/qr", json={"qr": "GB-0042"})
     assert resp.status_code == 200 and resp.get_json()["qr"] == "GB-0042"
-    assert client.get("/api/runs?q=GB-0042").get_json()["runs"][0]["run_id"] == RUN
+    assert client.get("/api/runs?q=GB-0042").get_json()["runs"][0]["run_id"] == KEY
     assert client.get("/api/runs?q=GB-9999").get_json()["runs"] == []
     assert client.get("/api/runs?result=OK").get_json()["runs"] == []
     csv_text = client.get("/export.csv?q=GB-0042").data.decode("utf-8-sig")
-    assert csv_text.splitlines()[0].startswith("run_id,qr_code,result")
+    assert csv_text.splitlines()[0].startswith("run_id,bench,qr_code,result")
     assert "GB-0042" in csv_text and "PHydFilV" in csv_text
     live.build_detail.cache_clear()                          # rejudging keeps the QR code
-    app.live = live.Live(app.live.log_dir)
+    app.live = live.Live(app.live.benches["1"].log_dir)
     db.query("UPDATE runs SET files_present = 0")            # force a re-judge
     app.live.scan()
-    assert db.get(RUN)["qr"] == "GB-0042"
+    assert db.get(KEY)["qr"] == "GB-0042"
 
 
 def test_bad_qr_rejected_and_formula_escaped(tmp_path, monkeypatch):
     _, client = setup(tmp_path, monkeypatch)
-    assert client.post(f"/api/runs/{RUN}/qr", json={"qr": "x" * 101}).status_code == 400
-    assert client.post(f"/api/runs/{RUN}/qr", data="nope").status_code == 400
-    client.post(f"/api/runs/{RUN}/qr", json={"qr": "=HYPERLINK(1)"})
+    assert client.post(f"/api/runs/{KEY}/qr", json={"qr": "x" * 101}).status_code == 400
+    assert client.post(f"/api/runs/{KEY}/qr", data="nope").status_code == 400
+    client.post(f"/api/runs/{KEY}/qr", json={"qr": "=HYPERLINK(1)"})
     assert "'=HYPERLINK(1)" in client.get("/export.csv").data.decode("utf-8-sig")
 
 
@@ -118,8 +123,8 @@ def test_summary_and_report(tmp_path, monkeypatch):
     app.live.scan()
     s = client.get("/api/summary").get_json()
     assert len(s["daily"]) == app.TREND_DAYS and len(s["nok_by_step"]) == 7
-    assert s["latest"]["run_id"] == RUN and s["error"] is None
-    assert client.get(f"/run/{RUN}/report.html").status_code == 200
+    assert s["latest"]["run_id"] == KEY and s["error"] is None
+    assert client.get(f"/run/{KEY}/report.html").status_code == 200
     assert client.get("/api/runs/20990101_000000").status_code == 404
     assert client.get("/api/runs/../etc").status_code == 404
 
@@ -140,10 +145,10 @@ def test_transient_read_error_is_retried_not_stored(tmp_path, monkeypatch):
     monkeypatch.setattr(live, "judge_steps", lambda *a, **k: [
         {**s, "ok": False, "checks": [{"ok": False, "text": "cannot read x.xls: locked"}]} for s in real(*a, **k)])
     app.live.scan()
-    assert db.get(RUN) is None                                   # first failure: retry, don't store NOK
+    assert db.get(KEY) is None                                   # first failure: retry, don't store NOK
     monkeypatch.setattr(live, "judge_steps", real)
     app.live.scan()
-    assert db.get(RUN)["result"] == "NOK" and db.get(RUN)["reasons"].startswith("Step 6")
+    assert db.get(KEY)["result"] == "NOK" and db.get(KEY)["reasons"].startswith("Step 6")
 
 
 def admin_client(tmp_path, monkeypatch, password="s3cret"):
@@ -179,25 +184,34 @@ def test_admin_without_password_is_local_only(tmp_path, monkeypatch):
 def test_changing_limit_rejudges_runs(tmp_path, monkeypatch):
     logs, client = admin_client(tmp_path, monkeypatch, password="")
     app.live.scan()
-    assert db.get(RUN)["result"] == "NOK"                    # 100 ms dip, 50 ms allowed
+    assert db.get(KEY)["result"] == "NOK"                    # 100 ms dip, 50 ms allowed
     values = {**all_values(client), "pressure_dip_max_ms": 300}
-    resp = client.put("/api/admin/settings", json={"log_dir": str(logs), "values": values})
+    resp = client.put("/api/admin/settings", json={"benches": one(str(logs)), "values": values})
     assert resp.status_code == 200
     app.live.scan()
-    assert db.get(RUN)["result"] == "OK"
-    assert client.get(f"/api/runs/{RUN}").get_json()["result"] == "OK"
+    assert db.get(KEY)["result"] == "OK"
+    assert client.get(f"/api/runs/{KEY}").get_json()["result"] == "OK"
     assert settings.load("x")["values"]["pressure_dip_max_ms"] == 300
 
 
 def test_settings_validation(tmp_path, monkeypatch):
     logs, client = admin_client(tmp_path, monkeypatch, password="")
     good = all_values(client)
-    bad = client.put("/api/admin/settings", json={"log_dir": str(logs), "values": {**good, "pressure_min": 60}})
+    bad = client.put("/api/admin/settings", json={"benches": one(str(logs)), "values": {**good, "pressure_min": 60}})
     assert bad.status_code == 400 and bad.get_json()["field"] == "pressure_min"
-    bad = client.put("/api/admin/settings", json={"log_dir": str(logs), "values": {**good, "max_gear_errors": "5"}})
+    bad = client.put("/api/admin/settings", json={"benches": one(str(logs)), "values": {**good, "max_gear_errors": "5"}})
     assert bad.get_json()["field"] == "max_gear_errors"
-    bad = client.put("/api/admin/settings", json={"log_dir": str(tmp_path / "nope"), "values": good})
-    assert bad.status_code == 400 and bad.get_json()["field"] == "log_dir"
+    bad = client.put("/api/admin/settings", json={"benches": one(""), "values": good})
+    assert bad.status_code == 400 and bad.get_json()["field"] == "benches.0.log_dir"
+    twins = one(logs) + [{"name": "bench 1", "log_dir": str(logs)}]
+    bad = client.put("/api/admin/settings", json={"benches": twins, "values": good})
+    assert bad.status_code == 400 and bad.get_json()["field"] == "benches.1.name"
+    assert client.put("/api/admin/settings", json={"benches": [], "values": good}).status_code == 400
+    off = client.put("/api/admin/settings", json={"benches": one(tmp_path / "laptop-off"), "values": good})
+    assert off.status_code == 200                                # a laptop that is off can still be added
+    app.live.scan()
+    error = client.get("/api/admin/settings").get_json()["benches"][0]["watch"]["error"]
+    assert error.startswith("Bench 1: log folder not reachable")
 
 
 def test_folder_browser_and_switch(tmp_path, monkeypatch):
@@ -210,10 +224,10 @@ def test_folder_browser_and_switch(tmp_path, monkeypatch):
     assert client.get(f"/api/admin/browse?path={tmp_path / 'nope'}").status_code == 400
     empty = tmp_path / "empty"
     empty.mkdir()
-    client.put("/api/admin/settings", json={"log_dir": str(empty), "values": all_values(client)})
-    assert app.live.log_dir == empty.resolve()
+    client.put("/api/admin/settings", json={"benches": one(str(empty)), "values": all_values(client)})
+    assert app.live.benches["1"].log_dir == empty
     app.live.scan()
-    assert app.live.runs_in_folder == 0
+    assert app.live.benches["1"].runs_in_folder == 0
 
 
 DEC = Path(__file__).parent / "samples_dec2026"
@@ -253,7 +267,7 @@ def test_typed_qr_is_not_overwritten_by_folder_serial(tmp_path, monkeypatch):
     run_id = client.get("/api/runs?q=94G33506F").get_json()["runs"][0]["run_id"]
     client.post(f"/api/runs/{run_id}/qr", json={"qr": "TYPED-1"})
     db.query("UPDATE runs SET files_present = 0")
-    app.live = live.Live(app.live.log_dir)
+    app.live = live.Live(app.live.benches["1"].log_dir)
     app.live.scan()
     assert db.get(run_id)["qr"] == "TYPED-1"
 
@@ -262,15 +276,15 @@ def test_operator_sees_only_ok_nok(tmp_path, monkeypatch):
     _, client = setup(tmp_path, monkeypatch, role="operator")
     app.live.scan()
     assert client.get("/api/runs").status_code == 401                     # no test register for operators
-    detail = client.get(f"/api/runs/{RUN}").get_json()
+    detail = client.get(f"/api/runs/{KEY}").get_json()
     assert detail["result"] == "NOK" and detail["steps"] == [] and detail["reasons"] == [] and detail["header"] == {}
     s = client.get("/api/summary").get_json()
     assert set(s) == {"error", "latest"}                                    # no counts, trend, pareto or folder
     assert s["latest"]["result"] == "NOK" and s["latest"]["steps"] == [] and s["latest"]["reasons"] == []
-    assert client.get(f"/run/{RUN}/report.html").status_code == 401
+    assert client.get(f"/run/{KEY}/report.html").status_code == 401
     assert client.get("/export.csv").status_code == 401
-    assert client.post(f"/api/runs/{RUN}/qr", json={"qr": "GB-1"}).status_code == 200   # operator scans the QR
-    assert client.post(f"/api/runs/{RUN}/override", json={"result": "OK", "by": "x", "reason": "y"}).status_code == 401
+    assert client.post(f"/api/runs/{KEY}/qr", json={"qr": "GB-1"}).status_code == 200   # operator scans the QR
+    assert client.post(f"/api/runs/{KEY}/override", json={"result": "OK", "by": "x", "reason": "y"}).status_code == 401
 
 
 def test_supervisor_login(tmp_path, monkeypatch):
@@ -282,12 +296,12 @@ def test_supervisor_login(tmp_path, monkeypatch):
     assert client.post("/api/login", json={"password": "nope"}).status_code == 401
     assert client.post("/api/login", json={"password": "sup"}).get_json()["role"] == "supervisor"
     app.live.scan()
-    assert client.get(f"/api/runs/{RUN}").get_json()["steps"]
+    assert client.get(f"/api/runs/{KEY}").get_json()["steps"]
     assert client.get("/api/admin/settings").status_code == 401        # supervisor is not admin
     client.post("/api/logout")
-    assert client.get(f"/api/runs/{RUN}").get_json()["steps"] == []
+    assert client.get(f"/api/runs/{KEY}").get_json()["steps"] == []
     assert client.post("/api/login", json={"password": "adm"}).get_json()["role"] == "admin"
-    assert client.get(f"/api/runs/{RUN}").get_json()["steps"]          # admin is also supervisor
+    assert client.get(f"/api/runs/{KEY}").get_json()["steps"]          # admin is also supervisor
 
 
 def test_supervisor_login_not_set_up(tmp_path, monkeypatch):
@@ -303,30 +317,30 @@ def test_supervisor_login_not_set_up(tmp_path, monkeypatch):
 def test_supervisor_override_and_clear(tmp_path, monkeypatch):
     _, client = setup(tmp_path, monkeypatch)
     app.live.scan()
-    url = f"/api/runs/{RUN}/override"
+    url = f"/api/runs/{KEY}/override"
     assert client.post(url, json={"result": "OK", "by": "", "reason": "x"}).status_code == 400      # name needed
     assert client.post(url, json={"result": "OK", "by": "Test Supervisor", "reason": ""}).status_code == 400
     assert client.post(url, json={"result": "MAYBE", "by": "a", "reason": "b"}).status_code == 400
     resp = client.post(url, json={"result": "OK", "by": "Test Supervisor", "reason": "Dip is sensor noise, retest OK"})
     assert resp.status_code == 200
-    run = client.get(f"/api/runs/{RUN}").get_json()
+    run = client.get(f"/api/runs/{KEY}").get_json()
     assert run["result"] == "OK" and run["judged"] == "NOK" and run["override"]["by"] == "Test Supervisor"
-    assert client.get("/api/runs?result=OK").get_json()["runs"][0]["run_id"] == RUN
+    assert client.get("/api/runs?result=OK").get_json()["runs"][0]["run_id"] == KEY
     db.query("UPDATE runs SET files_present = 0")            # re-judge keeps the override
-    app.live = live.Live(app.live.log_dir, STRICT)
+    app.live = live.Live(app.live.benches["1"].log_dir, STRICT)
     app.live.scan()
-    assert client.get(f"/api/runs/{RUN}").get_json()["result"] == "OK"
+    assert client.get(f"/api/runs/{KEY}").get_json()["result"] == "OK"
     csv_text = client.get("/export.csv").data.decode("utf-8-sig")
     assert "Test Supervisor" in csv_text and "Dip is sensor noise" in csv_text
-    assert "overridden to OK" in client.get(f"/run/{RUN}/report.html").data.decode()
+    assert "overridden to OK" in client.get(f"/run/{KEY}/report.html").data.decode()
     assert client.post(url, json={"result": ""}).status_code == 200                                # clear
-    assert client.get(f"/api/runs/{RUN}").get_json()["result"] == "NOK"
+    assert client.get(f"/api/runs/{KEY}").get_json()["result"] == "NOK"
 
 
 def test_incomplete_run_cannot_be_overridden(tmp_path, monkeypatch):
     _, client = setup(tmp_path, monkeypatch, drop=["Clutch Sequence"], age=60, values=settings.DEFAULTS)
     app.live.scan()
-    resp = client.post(f"/api/runs/{RUN}/override", json={"result": "OK", "by": "a", "reason": "b"})
+    resp = client.post(f"/api/runs/{KEY}/override", json={"result": "OK", "by": "a", "reason": "b"})
     assert resp.status_code == 409
 
 
@@ -340,3 +354,55 @@ def test_failed_step_shows_nok_before_the_other_files_arrive(tmp_path, monkeypat
     assert run["result"] == "NOK" and run["files_present"] == 1
     assert any("end value 2.4" in r for r in run["reasons"])
     assert not any("log file missing" in r for r in run["reasons"])   # not final yet: others still awaited
+
+
+def two_benches(tmp_path, monkeypatch):
+    """Two laptops with the same Marelli kits: every run timestamp exists on both benches."""
+    logs, client = dec_setup(tmp_path, monkeypatch)
+    second = tmp_path / "laptop2"
+    shutil.copytree(logs, second)
+    benches = [{"id": "1", "name": "Bench 1", "log_dir": str(logs)},
+               {"id": "2", "name": "Bench 2", "log_dir": str(second)},
+               {"id": "3", "name": "Bench 3", "log_dir": str(tmp_path / "laptop3-off")}]
+    app.live = live.Live(benches)
+    app.live.scan()
+    return client
+
+
+def test_same_timestamp_on_two_benches_stays_two_runs(tmp_path, monkeypatch):
+    client = two_benches(tmp_path, monkeypatch)
+    assert len(client.get("/api/runs").get_json()["runs"]) == 22
+    runs = client.get("/api/runs?bench=2").get_json()["runs"]
+    assert len(runs) == 11 and all(r["run_id"].endswith("-2") and r["bench_name"] == "Bench 2" for r in runs)
+    assert client.get(f"/api/runs/{runs[0]['run_id']}").get_json()["steps"][0]["charts_svg"]   # live from bench 2
+    s = client.get("/api/summary?bench=2").get_json()
+    assert s["latest"]["bench"] == "2" and s["today"]["total"] == 0 and s["error"] is None
+    assert client.get("/api/summary?bench=9").status_code == 404
+    assert "Bench 2" in client.get("/export.csv?bench=2").data.decode("utf-8-sig")
+
+
+def test_wall_shows_every_bench_and_hides_counts_from_operators(tmp_path, monkeypatch):
+    client = two_benches(tmp_path, monkeypatch)
+    wall = {b["name"]: b for b in client.get("/api/benches").get_json()["benches"]}
+    assert list(wall) == ["Bench 1", "Bench 2", "Bench 3"]
+    assert wall["Bench 1"]["online"] and wall["Bench 2"]["latest"]["result"] in ("OK", "NOK")
+    assert not wall["Bench 3"]["online"] and wall["Bench 3"]["latest"] is None and "not reachable" in wall["Bench 3"]["error"]
+    assert "today" in wall["Bench 1"]
+    operator = app.app.test_client()
+    b = operator.get("/api/benches").get_json()["benches"][0]
+    assert "today" not in b and b["latest"]["reasons"] == [] and b["latest"]["result"] in ("OK", "NOK")
+
+
+def test_runs_from_the_single_bench_version_move_to_bench_1(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "old.db"))
+    import sqlite3
+    con = sqlite3.connect(db.DB_PATH)
+    con.execute(db.SCHEMA)
+    con.execute("INSERT INTO runs (run_id, qr, result, checked_at) VALUES ('20261204_084624', 'GB-7', 'NOK', 'x')")
+    con.commit()
+    con.close()
+    db._ready.discard(db.DB_PATH)
+    row = db.get("20261204_084624-1")
+    assert row["qr"] == "GB-7" and row["bench"] == "1"
+    db._ready.discard(db.DB_PATH)
+    assert len(db.find()) == 1                                  # migration runs once, not again

@@ -2,7 +2,7 @@
 
 Usage:  LOG_DIR="D:\\Gear Box Test Bench\\SOP_Recordings" python app.py
         then open http://127.0.0.1:8000
-Env:    LOG_DIR (first-run default; admins change the folder in the app), DB_PATH (default bench.db),
+Env:    LOG_DIR (first-run folder of bench 1; admins add the benches and their folders in the app), DB_PATH (default bench.db),
         ADMIN_PASSWORD (required for admin from other PCs; unset = admin only on this PC), SECRET_KEY,
         SUPERVISOR_PASSWORD (supervisor login: step details, reasons, charts, reports, overrides),
         HOST (default 127.0.0.1; 0.0.0.0 to serve the shop-floor LAN), PORT (default 8000)
@@ -36,7 +36,7 @@ SSE_HEARTBEAT_SECONDS = 15
 TREND_DAYS = 14
 PARETO_DAYS = 30
 MAX_LIST = 500
-RUN_ID = re.compile(r"[0-9]{8}_[0-9]{6}")
+RUN_ID = re.compile(r"[0-9]{8}_[0-9]{6}-[0-9]{1,6}")     # "<MMARTE timestamp>-<bench id>"
 MAX_STREAMS = 24        # live dashboards at once; waitress threads are sized above this
 
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
@@ -48,22 +48,30 @@ app = Flask(__name__)
 app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)   # unset: admins sign in again after restart
 app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict")
 _saved = settings.load(LOG_DIR)
-live = Live(_saved["log_dir"], _saved["values"])
+live = Live(_saved["benches"], _saved["values"])
 
 
 # ---------- helpers ----------
 def check_run_id(run_id):
     try:
-        if RUN_ID.fullmatch(run_id) and datetime.datetime.strptime(run_id, "%Y%m%d_%H%M%S"):
+        if RUN_ID.fullmatch(run_id) and recorded_at(run_id):
             return
     except ValueError:
         pass
     abort(404)
 
 
+def recorded_at(run_id):
+    return datetime.datetime.strptime(run_id[:15], "%Y%m%d_%H%M%S")
+
+
 def recorded(run_id):
-    d, t = run_id.split("_")
-    return f"{d[6:8]}-{d[4:6]}-{d[:4]} {t[:2]}:{t[2:4]}:{t[4:]}"
+    return recorded_at(run_id).strftime("%d-%m-%Y %H:%M:%S")
+
+
+def bench_name(bench_id):
+    b = live.benches.get(bench_id)
+    return b.name if b else f"Bench {bench_id} (removed)"
 
 
 def override_of(row):
@@ -76,9 +84,11 @@ def override_of(row):
 
 def summary(row):
     run_id, override = row["run_id"], override_of(row)
-    return {"run_id": run_id, "qr": row["qr"], "result": override["result"] if override else row["result"],
+    bench_id = run_id.partition("-")[2]
+    return {"run_id": run_id, "bench": bench_id, "bench_name": bench_name(bench_id), "qr": row["qr"],
+            "result": override["result"] if override else row["result"],
             "judged": row["result"], "override": override, "recorded": recorded(run_id),
-            "recorded_iso": datetime.datetime.strptime(run_id, "%Y%m%d_%H%M%S").isoformat(),
+            "recorded_iso": recorded_at(run_id).isoformat(),
             "checked_at": row["checked_at"], "files_present": row["files_present"], "files_total": len(STEPS),
             "reasons": [r for r in row["reasons"].splitlines() if r]}
 
@@ -137,20 +147,35 @@ def old_run_link(run_id):
 
 
 # ---------- API ----------
+def bench_arg():
+    """?bench=<id> filter: '' = all benches; an unknown id is a 404."""
+    bench_id = request.args.get("bench", "")
+    if bench_id and bench_id not in live.benches:
+        abort(404)
+    return bench_id
+
+
 @app.get("/api/summary")
 def api_summary():
-    latest = db.find(limit=1)
+    bench_id = bench_arg()
+    bench = live.benches.get(bench_id)
+    err = bench.error if bench else live.error
+    latest = db.find(limit=1, bench=bench_id)
+    about = {"bench": {"id": bench.id, "name": bench.name, "online": bench.is_online()}} if bench else {}
     if not is_supervisor():      # operator screen: the latest verdict only, no counts, trends or folder
-        return jsonify({"error": live.error, "latest": for_viewer(run_detail(latest[0]["run_id"])) if latest else None})
+        return jsonify({"error": err, "latest": for_viewer(run_detail(latest[0]["run_id"])) if latest else None,
+                        **about})
     today = datetime.date.today()
     first = today - datetime.timedelta(days=TREND_DAYS - 1)
-    by_day = db.counts_by_day(first.strftime("%Y%m%d"))
+    by_day = db.counts_by_day(first.strftime("%Y%m%d"), bench_id)
     t = by_day.get(today.strftime("%Y%m%d"), {})
     ok, nok, inc = t.get("OK", 0), t.get("NOK", 0), t.get("INCOMPLETE", 0)
     days = [first + datetime.timedelta(days=i) for i in range(TREND_DAYS)]
-    pareto = db.nok_steps((today - datetime.timedelta(days=PARETO_DAYS - 1)).strftime("%Y%m%d"))
+    pareto = db.nok_steps((today - datetime.timedelta(days=PARETO_DAYS - 1)).strftime("%Y%m%d"), bench_id)
     return jsonify({
-        "log_dir": str(live.log_dir.resolve()), "last_scan": live.last_scan, "error": live.error,
+        **about,
+        "log_dir": str(bench.log_dir) if bench else "", "last_scan": bench.last_scan if bench else live.last_scan,
+        "error": err,
         "today": {"total": ok + nok + inc, "ok": ok, "nok": nok, "incomplete": inc,
                   "yield_pct": round(100 * ok / (ok + nok), 1) if ok + nok else None},
         "latest": run_detail(latest[0]["run_id"]) if latest else None,
@@ -164,8 +189,24 @@ def api_summary():
 @supervisor_required
 def api_runs():
     limit = max(1, min(request.args.get("limit", MAX_LIST, type=int) or MAX_LIST, MAX_LIST))
-    rows = db.find(request.args.get("q", ""), request.args.get("result", ""), limit)
+    rows = db.find(request.args.get("q", ""), request.args.get("result", ""), limit, bench_arg())
     return jsonify({"runs": [for_viewer(summary(r)) for r in rows]})
+
+
+@app.get("/api/benches")
+def api_benches():
+    """The wall: every bench with its connection state and current / latest verdict (supervisors: today's counts)."""
+    today = datetime.date.today().strftime("%Y%m%d")
+    out = []
+    for b in live.benches.values():
+        latest = db.find(limit=1, bench=b.id)
+        item = {"id": b.id, "name": b.name, "online": b.is_online(), "error": b.error, "last_scan": b.last_scan,
+                "latest": for_viewer(summary(latest[0])) if latest else None}
+        if is_supervisor():
+            t = db.counts_by_day(today, b.id).get(today, {})
+            item["today"] = {"ok": t.get("OK", 0), "nok": t.get("NOK", 0), "incomplete": t.get("INCOMPLETE", 0)}
+        out.append(item)
+    return jsonify({"benches": out})
 
 
 @app.get("/api/runs/<run_id>")
@@ -306,8 +347,9 @@ def admin_logout():
 
 
 def settings_json():
-    return {"log_dir": str(live.log_dir),
-            "watch": {"last_scan": live.last_scan, "error": live.error, "runs_in_folder": live.runs_in_folder},
+    return {"benches": [{"id": b.id, "name": b.name, "log_dir": str(b.log_dir),
+                         "watch": {"online": b.is_online(), "last_scan": b.last_scan, "error": b.error,
+                                   "runs_in_folder": b.runs_in_folder}} for b in live.benches.values()],
             "fields": settings.fields_json(live.values)}
 
 
@@ -322,14 +364,14 @@ def admin_settings():
 def admin_save_settings():
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
-        return error('Send JSON {"log_dir": "...", "values": {...}}', 400)
+        return error('Send JSON {"benches": [{"id", "name", "log_dir"}], "values": {...}}', 400)
     try:
-        saved = settings.save(body.get("log_dir"), body.get("values"))
+        saved = settings.save(body.get("benches"), body.get("values"))
     except settings.SettingsError as exc:
         return jsonify({"error": str(exc), "field": exc.field}), 400
-    live.configure(saved["log_dir"], saved["values"])
+    live.configure(saved["benches"], saved["values"])
     live.publish({"run_id": "", "result": "", "type": "settings"})
-    logging.getLogger("bench.admin").info("settings saved: folder %s", saved["log_dir"])
+    logging.getLogger("bench.admin").info("settings saved: %s", ", ".join(f"{b['name']}={b['log_dir']}" for b in saved["benches"]))
     return jsonify(settings_json())
 
 
@@ -383,7 +425,7 @@ def download_report(run_id):
     why = "".join(f"<li class='nok'>{html.escape(r)}</li>" for r in d["reasons"]) if d["result"] == "NOK" else ""
     doc = (f"<!doctype html><meta charset='utf-8'><title>Bench report {run_id}</title><style>{CSS}</style>"
            f"<h1>Gear Test Monitoring &middot; bench test report</h1><p class='meta'>QR code: <b>{qr}</b> &middot; "
-           f"Run {run_id} &middot; Recorded {recorded(run_id)}</p>{override}{f'<h3>Why NOK</h3><ul>{why}</ul>' if why else ''}"
+           f"{html.escape(d['bench_name'])} &middot; Run {run_id} &middot; Recorded {recorded(run_id)}</p>{override}{f'<h3>Why NOK</h3><ul>{why}</ul>' if why else ''}"
            f"{section_html(run_id, d['result'], d['steps'], d['header'])}")
     return Response(doc, mimetype="text/html",
                     headers={"Content-Disposition": f"attachment; filename=bench_report_{run_id}.html"})
@@ -400,12 +442,12 @@ def safe_cell(value):
 def export_csv():
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow(["run_id", "qr_code", "result", "judged_result", "override_by", "override_reason", "override_at",
+    w.writerow(["run_id", "bench", "qr_code", "result", "judged_result", "override_by", "override_reason", "override_at",
                 "recorded", "checked_at", "files", "reasons"] + [s[0] for s in STEPS])
-    for r in db.find(request.args.get("q", ""), request.args.get("result", "")):
+    for r in db.find(request.args.get("q", ""), request.args.get("result", ""), bench=bench_arg()):
         steps = {f"{s['no']} {s['name']}": {True: "OK", False: "; ".join(c["text"] for c in s["checks"]), None: "waiting"}[s["ok"]]
                  for s in json.loads(r["steps"])}
-        w.writerow([safe_cell(v) for v in [r["run_id"], r["qr"], summary(r)["result"], r["result"], r["override_by"],
+        w.writerow([safe_cell(v) for v in [r["run_id"], bench_name(r["bench"]), r["qr"], summary(r)["result"], r["result"], r["override_by"],
                                            r["override_reason"], r["override_at"], recorded(r["run_id"]), r["checked_at"],
                                            f"{r['files_present']}/{len(STEPS)}", r["reasons"]]]
                    + [safe_cell(steps.get(s[0], "")) for s in STEPS])

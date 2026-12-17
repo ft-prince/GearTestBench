@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 import db
@@ -37,6 +38,10 @@ PAIRS = [("gear_raw_min", "gear_raw_max", "Gear position"), ("shift_raw_min", "s
 DEFAULTS = {**DEFAULT_LIMITS, "poll_seconds": float(os.environ.get("POLL_SECONDS", "2")), "settle_seconds": 5,
             "missing_after_minutes": int(os.environ.get("MISSING_AFTER_SECONDS", "900")) / 60}
 INTEGER_KEYS = {"max_gear_errors"}
+MAX_BENCHES = 30
+MAX_NAME = 40
+MAX_PATH = 300
+BENCH_ID = re.compile(r"[0-9]{1,6}")    # part of every run key: keep it short and URL-safe
 
 
 class SettingsError(ValueError):
@@ -46,10 +51,12 @@ class SettingsError(ValueError):
 
 
 def load(default_log_dir):
-    """{'log_dir': str, 'values': {key: number}} — saved values over defaults."""
+    """{'benches': [{'id', 'name', 'log_dir'}], 'values': {key: number}} — saved values over defaults.
+    A folder saved by the single-bench version becomes bench 1."""
     saved = {r["key"]: json.loads(r["value"]) for r in db.query("SELECT key, value FROM settings")}
     values = {k: saved.get(k, DEFAULTS[k]) for k, *_ in FIELDS}
-    return {"log_dir": saved.get("log_dir", default_log_dir), "values": values}
+    benches = saved.get("benches") or [{"id": "1", "name": "Bench 1", "log_dir": saved.get("log_dir", default_log_dir)}]
+    return {"benches": benches, "values": values}
 
 
 def limits(values):
@@ -61,13 +68,35 @@ def limits_version(values):
     return hashlib.sha1(json.dumps(limits(values), sort_keys=True).encode()).hexdigest()[:10]
 
 
-def validate(log_dir, values):
-    """Returns cleaned (log_dir, values) or raises SettingsError naming the bad field."""
-    if not isinstance(log_dir, str) or not log_dir.strip():
-        raise SettingsError("Choose a log folder", "log_dir")
-    folder = Path(log_dir.strip()).expanduser()
-    if not folder.is_dir():
-        raise SettingsError(f"Folder not found: {log_dir}", "log_dir")
+def validate_benches(benches):
+    """[{id?, name, log_dir}] -> cleaned list; new benches get the next free id. A folder that is not
+    reachable right now is allowed (that laptop may be off); the dashboard shows it as offline."""
+    if not isinstance(benches, list) or not 1 <= len(benches) <= MAX_BENCHES:
+        raise SettingsError(f"Add between 1 and {MAX_BENCHES} benches", "benches")
+    taken = {b.get("id") for b in benches if isinstance(b, dict) and BENCH_ID.fullmatch(str(b.get("id", "")))}
+    next_id = max([int(i) for i in taken] + [0]) + 1
+    clean, names, ids = [], set(), set()
+    for i, b in enumerate(benches):
+        if not isinstance(b, dict) or not all(isinstance(b.get(k, ""), str) for k in ("id", "name", "log_dir")):
+            raise SettingsError("Each bench needs a name and a log folder", f"benches.{i}")
+        name, folder, bench_id = b.get("name", "").strip(), b.get("log_dir", "").strip(), b.get("id", "")
+        if not name or len(name) > MAX_NAME or not name.isprintable():
+            raise SettingsError(f"Bench {i + 1}: enter a name (at most {MAX_NAME} characters)", f"benches.{i}.name")
+        if name.lower() in names:
+            raise SettingsError(f"Two benches are called {name}", f"benches.{i}.name")
+        if not folder or len(folder) > MAX_PATH or not folder.isprintable():
+            raise SettingsError(f"{name}: choose its log folder", f"benches.{i}.log_dir")
+        if not BENCH_ID.fullmatch(bench_id) or bench_id in ids:
+            bench_id, next_id = str(next_id), next_id + 1
+        names.add(name.lower())
+        ids.add(bench_id)
+        clean.append({"id": bench_id, "name": name, "log_dir": str(Path(folder).expanduser())})
+    return clean
+
+
+def validate(benches, values):
+    """Returns cleaned (benches, values) or raises SettingsError naming the bad field."""
+    benches = validate_benches(benches)
     if not isinstance(values, dict):
         raise SettingsError("values must be an object", "values")
     clean = {}
@@ -83,16 +112,16 @@ def validate(log_dir, values):
     for lo_key, hi_key, name in PAIRS:
         if clean[lo_key] >= clean[hi_key]:
             raise SettingsError(f"{name} min must be lower than max", lo_key)
-    return str(folder.resolve()), clean
+    return benches, clean
 
 
-def save(log_dir, values):
-    log_dir, values = validate(log_dir, values)
-    rows = [("log_dir", json.dumps(log_dir))] + [(k, json.dumps(v)) for k, v in values.items()]
+def save(benches, values):
+    benches, values = validate(benches, values)
+    rows = [("benches", json.dumps(benches))] + [(k, json.dumps(v)) for k, v in values.items()]
     for key, value in rows:
         db.query("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                  (key, value))
-    return {"log_dir": log_dir, "values": values}
+    return {"benches": benches, "values": values}
 
 
 def fields_json(values):

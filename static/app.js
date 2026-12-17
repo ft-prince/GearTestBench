@@ -23,7 +23,8 @@ const state = {
   view: null,            // { name, render(), refresh() }
   lastResults: new Map(), // run_id -> last seen result (for highlight)
   highlight: new Set(),
-  register: { q: "", result: "" },
+  register: { q: "", result: "", bench: "" },
+  benches: [],            // [{ id, name }] from /api/benches, for the register filter
   role: "operator",       // operator | supervisor | admin (from /api/session)
   supervisorLogin: false, // server has a supervisor/admin password
 };
@@ -98,7 +99,7 @@ function stamp(result, size = "") {
 }
 
 function runLink(runId) {
-  return el("a", { href: `#/run/${encodeURIComponent(runId)}`, text: runId });
+  return el("a", { href: `#/run/${encodeURIComponent(runId)}`, text: runId.split("-")[0] });
 }
 
 function qrCell(run) {
@@ -323,9 +324,10 @@ function reasonCell(run) {
 }
 
 function runsTable(runs, withReason) {
-  const head = ["Status", "QR code", "Run", "Recorded", "Files"].concat(withReason ? ["Reason"] : []);
+  const head = ["Status", "Bench", "QR code", "Run", "Recorded", "Files"].concat(withReason ? ["Reason"] : []);
   const rows = runs.map((run) => el("tr", { class: flashClass(run.run_id).trim() || null }, [
     el("td", {}, stamp(run.result)),
+    el("td", { text: run.bench_name || "—" }),
     el("td", {}, qrCell(run)),
     el("td", {}, runLink(run.run_id)),
     el("td", { text: run.recorded || "—" }),
@@ -348,13 +350,38 @@ function updateScanMeta(summary) {
   document.getElementById("scan-meta").textContent = parts.join(" · ");
 }
 
+function benchQuery(benchId) {
+  return benchId ? `bench=${encodeURIComponent(benchId)}` : "";
+}
+
+function benchTitle(summary, benchId) {
+  const name = summary.bench ? summary.bench.name : `Bench ${benchId}`;
+  return el("div", { class: "bench-title" }, [
+    el("a", { class: "back", href: "#/" }, [icon("left"), " All benches"]),
+    el("h1", { class: "page-title", text: name }),
+    summary.bench ? connPill(summary.bench.online) : null,
+  ]);
+}
+
+function benchMissing() {
+  setView(el("a", { class: "back", href: "#/" }, [icon("left"), " All benches"]),
+    card("Bench not found", el("p", { text: "This bench was removed. Choose one from the wall." })));
+  return null;
+}
+
 /* Operator screen: one big verdict for the kit on the bench, nothing else (Marelli, Dec 2026). */
-function operatorView() {
+function operatorView(benchId) {
   async function refresh() {
-    const summary = await api("/api/summary");
+    let summary;
+    try {
+      summary = await api(`/api/summary?${benchQuery(benchId)}`);
+    } catch (err) {
+      if (err.status === 404) return benchMissing();
+      throw err;
+    }
     const run = summary.latest;
     if (!run) {
-      setView(el("section", { class: "card operator-screen pending" }, [
+      setView(benchTitle(summary, benchId), el("section", { class: "card operator-screen pending" }, [
         el("p", { class: "operator-wait", text: "Waiting for the first test…" }),
       ]));
       return summary.error || null;
@@ -362,7 +389,7 @@ function operatorView() {
     noteResult(run.run_id, run.result);
     const s = statusOf(run.result);
     const word = { OK: "OK", NOK: "NOK", INCOMPLETE: "Testing…" }[run.result] || "Testing…";
-    setView(el("section", { class: `card operator-screen ${s.cls}${flashClass(run.run_id)}`, role: "status", "aria-live": "polite" }, [
+    setView(benchTitle(summary, benchId), el("section", { class: `card operator-screen ${s.cls}${flashClass(run.run_id)}`, role: "status", "aria-live": "polite" }, [
       el("div", { class: "operator-verdict" }, [icon(s.icon), el("span", { text: word })]),
       el("dl", { class: "operator-meta" }, [
         el("dt", { text: "Kit serial" }), el("dd", { class: "qr-code", text: run.qr || "—" }),
@@ -371,7 +398,7 @@ function operatorView() {
     ]));
     return summary.error || null;
   }
-  return { name: "dashboard", refresh };
+  return { name: "bench", refresh };
 }
 
 function supervisorOnly(name, title) {
@@ -385,15 +412,23 @@ function supervisorOnly(name, title) {
   return { name, refresh };
 }
 
-function dashboardView() {
-  if (!isSupervisor()) return operatorView();
+function dashboardView(benchId) {
+  if (!isSupervisor()) return operatorView(benchId);
   async function refresh() {
-    const [summary, list] = await Promise.all([api("/api/summary"), api(`/api/runs?limit=${RECENT_LIMIT}`)]);
+    let summary, list;
+    try {
+      [summary, list] = await Promise.all([
+        api(`/api/summary?${benchQuery(benchId)}`), api(`/api/runs?limit=${RECENT_LIMIT}&${benchQuery(benchId)}`)]);
+    } catch (err) {
+      if (err.status === 404) return benchMissing();
+      throw err;
+    }
     if (summary.latest) noteResult(summary.latest.run_id, summary.latest.result);
     list.runs.forEach((r) => noteResult(r.run_id, r.result));
     updateScanMeta(summary);
+    state.register.bench = benchId;   // "Open test register" lands on this bench
     setView(
-      el("h1", { class: "page-title", text: "Dashboard" }),
+      benchTitle(summary, benchId),
       renderKpis(summary.today),
       renderHero(summary.latest),
       isSupervisor()
@@ -401,12 +436,73 @@ function dashboardView() {
         : renderTrend(summary.daily || []),
       card("Recent tests", el("div", {}, [
         runsTable(list.runs, false),
-        el("p", { class: "card-foot" }, el("a", { href: "#/runs" }, ["Open full test register ", icon("right")])),
+        el("p", { class: "card-foot" }, el("a", { href: "#/runs" }, ["Open test register ", icon("right")])),
       ])),
     );
     return summary.error || null;
   }
-  return { name: "dashboard", refresh };
+  return { name: "bench", refresh };
+}
+
+/* ---------- wall: every bench at a glance (60" shop-floor screen) ---------- */
+
+function connPill(online) {
+  return el("span", { class: `conn ${online ? "on" : "off"}` }, [
+    el("span", { class: "dot", "aria-hidden": "true" }), online ? "Connected" : "Offline",
+  ]);
+}
+
+function tileCounts(today) {
+  if (!today) return null;
+  return el("p", { class: "tile-counts" }, [
+    el("span", { class: "tile-count ok", text: `${today.ok} OK` }),
+    el("span", { class: "tile-count nok", text: `${today.nok} NOK` }),
+    el("span", { text: "today" }),
+  ]);
+}
+
+function benchTile(bench) {
+  const run = bench.latest;
+  if (run) noteResult(run.run_id, run.result);
+  const s = run ? statusOf(run.result) : null;
+  const word = !run ? "No tests yet" : { OK: "OK", NOK: "NOK" }[run.result] || "Testing…";
+  const cls = !bench.online ? "offline" : run ? s.cls : "idle";
+  return el("li", {}, el("a", {
+    class: `bench-tile ${cls}${run ? flashClass(run.run_id) : ""}`, href: `#/bench/${encodeURIComponent(bench.id)}`,
+    "aria-label": `${bench.name}: ${bench.online ? "connected" : "offline"}, ${run ? `latest test ${word}` : "no tests yet"}`,
+  }, [
+    el("div", { class: "tile-head" }, [el("span", { class: "tile-name", text: bench.name }), connPill(bench.online)]),
+    el("div", { class: "tile-verdict" }, [s ? icon(s.icon) : null, el("span", { text: word })]),
+    el("dl", { class: "tile-meta" }, [
+      el("dt", { text: "Kit" }), el("dd", { class: "qr-code", text: (run && run.qr) || "—" }),
+      el("dt", { text: "Time" }), el("dd", { text: (run && run.recorded) || "—" }),
+    ]),
+    bench.online ? null : el("p", { class: "tile-error", text: bench.error || "Not reached recently. Is the laptop on?" }),
+    tileCounts(bench.today),
+  ]));
+}
+
+function toggleFullscreen() {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else document.documentElement.requestFullscreen().catch(() => toast("Full screen is blocked by this browser", "nok"));
+}
+
+function wallView() {
+  async function refresh() {
+    const { benches } = await api("/api/benches");
+    state.benches = benches.map(({ id, name }) => ({ id, name }));
+    const online = benches.filter((b) => b.online).length;
+    setView(
+      el("div", { class: "wall-head" }, [
+        el("h1", { class: "page-title", text: "Benches" }),
+        el("p", { class: "muted", text: `${online} of ${benches.length} connected` }),
+        el("button", { type: "button", class: "btn btn-secondary", text: "Full screen", onclick: toggleFullscreen }),
+      ]),
+      el("ul", { class: "wall" }, benches.map(benchTile)),
+    );
+    return null;   // an offline bench shows on its own tile, not as a page banner
+  }
+  return { name: "wall", refresh };
 }
 
 /* ---------- register ---------- */
@@ -421,10 +517,19 @@ function registerView() {
     placeholder: "Search QR code, run id, OK / NOK", autocomplete: "off",
   });
   const chips = el("div", { class: "filter-chips", role: "group", "aria-label": "Filter by result" });
+  const benchPick = el("select", { class: "bench-pick", "aria-label": "Filter by bench" });
+  benchPick.addEventListener("change", () => { reg.bench = benchPick.value; syncControls(); guarded(refresh); });
   let timer = null;
 
+  function syncBenches() {
+    if (reg.bench && state.benches.length && !state.benches.some((b) => b.id === reg.bench)) reg.bench = "";
+    benchPick.replaceChildren(...[{ id: "", name: "All benches" }].concat(state.benches)
+      .map((b) => el("option", { value: b.id, text: b.name })));
+    benchPick.value = reg.bench;
+  }
+
   function syncControls() {
-    const params = new URLSearchParams({ q: reg.q, result: reg.result });
+    const params = new URLSearchParams({ q: reg.q, result: reg.result, bench: reg.bench });
     exportLink.href = `/export.csv?${params}`;
     chips.replaceChildren(...FILTERS.map(([value, label]) => el("button", {
       type: "button", class: "chip-filter", "aria-pressed": String(reg.result === value), text: label,
@@ -433,7 +538,11 @@ function registerView() {
   }
 
   async function refresh() {
-    const params = new URLSearchParams({ q: reg.q, result: reg.result, limit: REGISTER_LIMIT });
+    if (!state.benches.length) {
+      state.benches = (await api("/api/benches")).benches.map(({ id, name }) => ({ id, name }));
+      syncBenches();
+    }
+    const params = new URLSearchParams({ q: reg.q, result: reg.result, bench: reg.bench, limit: REGISTER_LIMIT });
     const list = await api(`/api/runs?${params}`);
     list.runs.forEach((r) => noteResult(r.run_id, r.result));
     results.replaceChildren(
@@ -446,11 +555,12 @@ function registerView() {
     clearTimeout(timer);
     timer = setTimeout(() => { reg.q = search.value.trim(); syncControls(); guarded(refresh); }, SEARCH_DEBOUNCE_MS);
   });
+  syncBenches();
   syncControls();
   setView(
     el("h1", { class: "page-title", text: "Test register" }),
     el("section", { class: "card" }, [
-      el("div", { class: "toolbar" }, [search, chips, isSupervisor() ? exportLink : null]),
+      el("div", { class: "toolbar" }, [search, benchPick, chips, isSupervisor() ? exportLink : null]),
       results,
     ]),
   );
@@ -607,7 +717,7 @@ function detailView(runId) {
     parts.banner.replaceChildren(el("div", { class: `verdict ${s.cls}${flashClass(run.run_id)}` }, [
       stamp(run.result, "huge"),
       el("div", {}, [
-        el("div", { class: "verdict-run", text: `Run ${run.run_id}` }),
+        el("div", { class: "verdict-run", text: `${run.bench_name || ""} · Run ${run.run_id.split("-")[0]}` }),
         el("div", { class: "muted", text: `Recorded ${run.recorded || "—"} · files ${run.files_present}/${run.files_total}` }),
         el("div", { class: "muted", text: `Checked ${(run.checked_at || "—").replace("T", " ")}` }),
         overrideNote(run),
@@ -648,7 +758,7 @@ function detailView(runId) {
       parts.form = qrForm(run, renderRun);
       const back = isSupervisor()
         ? el("a", { class: "back", href: "#/runs" }, [icon("left"), " Back to register"])
-        : el("a", { class: "back", href: "#/" }, [icon("left"), " Back"]);
+        : el("a", { class: "back", href: `#/bench/${encodeURIComponent(run.bench || "")}` }, [icon("left"), " Back"]);
       if (isSupervisor()) {
         setView(back, parts.banner, el("div", { class: "grid-2" }, [parts.meta, card("Gearbox identity", parts.form)]),
           parts.override, parts.why, parts.steps);
@@ -728,16 +838,19 @@ function route() {
   const hash = location.hash.replace(/^#/, "") || "/";
   const match = hash.match(/^\/run\/(.+)$/);
   if (match) return detailView(decodeURIComponent(match[1]));
+  const bench = hash.match(/^\/bench\/([^/?]+)/);
+  if (bench) return dashboardView(decodeURIComponent(bench[1]));
   if (hash.startsWith("/runs")) return registerView();
   if (hash.startsWith("/admin")) return adminView();
   if (hash.startsWith("/login")) return loginView();
-  return dashboardView();
+  return wallView();
 }
 
 function navigate() {
   state.view = route();
   document.querySelectorAll(".nav a[data-route]").forEach((a) => {
-    const active = a.dataset.route === state.view.name || (state.view.name === "run" && a.dataset.route === "runs");
+    const active = a.dataset.route === state.view.name || (state.view.name === "run" && a.dataset.route === "runs")
+      || (state.view.name === "bench" && a.dataset.route === "wall");
     if (active) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current");
   });
   guarded(state.view.refresh);

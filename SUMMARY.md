@@ -36,6 +36,22 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt      # Windows
 - Demo without the bench: `.venv/bin/python simulate_bench.py <folder> --gap 4 [--ok] [--skip "Clutch Sequence"]`.
 - Demo videos (captions only): `sh demo/make_videos.sh` (videos 1–2, made on 3 Dec, before the dip rule and the supervisor login) and `sh demo/make_marelli_video.sh` (video 3, made from Marelli's real kits) → `demo_videos/`. Needs Chrome, ffmpeg and Node.
 
+## Several benches (8 laptops), Dec 2026
+
+One server watches every bench laptop. Each laptop runs MMARTE and writes the same log format to its own folder.
+
+- **Admin → Benches**: one row per laptop, with a name and the folder its MMARTE saves to. Usually the folder is shared read-only on that laptop as `\\LAPTOP-NAME\MMARTE logs`. A laptop that is off can still be added; it shows as *Offline*.
+- **Home page = the wall** for the 60" screen. Each bench is a tile that turns green (OK), red (NOK), amber (Testing…) or grey (Offline). It also shows the kit serial and the time. *Full screen* hides the browser frame.
+- **Click a tile**:
+  - an operator sees that bench's big verdict;
+  - a supervisor sees that bench's dashboard (counts, trend, NOK by step, recent tests) and the register filtered to it.
+  - An operator at a laptop can bookmark `http://SERVER:8000/#/bench/3`.
+- **Today's counts** appear on the tiles only when the screen is signed in as supervisor; operators see the verdict only.
+- **Run ids** are `<MMARTE timestamp>-<bench id>`, so two benches starting in the same second stay two tests. Runs from the single-bench version move to bench 1 automatically.
+- **Server setup**:
+  - The service must run as a domain user that can read the shares: services.msc → GearTestBench → Log On → *This account*. SYSTEM can't open other PCs' shares.
+  - Set `HOST=0.0.0.0` in `bench_config.bat` and open port 8000 in the firewall, so the TV and the laptops can reach it.
+
 ## What is built
 | File | What it does |
 |---|---|

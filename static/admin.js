@@ -14,8 +14,8 @@ function pathCrumbs(path) {
   return [{ name: root, path: root }].concat(rest.map((name, i) => ({ name, path: root + rest.slice(0, i + 1).join(sep) })));
 }
 
-function plural(count, word) {
-  return `${count} ${word}${count === 1 ? "" : "s"}`;
+function plural(count, word, many = `${word}s`) {
+  return `${count} ${count === 1 ? word : many}`;
 }
 
 function draftOf(settings) {
@@ -80,7 +80,7 @@ function fieldRow(field, value, onChange) {
 }
 
 function adminView() {
-  const ctx = { mode: null, settings: null, draft: {}, browse: null, refs: new Map() };
+  const ctx = { mode: null, settings: null, draft: {}, browse: null, refs: new Map(), benches: [], picking: null };
   const ui = {};
 
   async function safely(task) {
@@ -102,8 +102,12 @@ function adminView() {
 
   function showError(err) {
     const ref = err.field && ctx.refs.get(err.field);
-    if (err.field === "log_dir") {
-      setMessage(ui.folderErr, "nok", err.message);
+    const bench = (err.field || "").match(/^benches\.(\d+)(?:\.(name|log_dir))?$/);
+    if (bench || err.field === "benches") {
+      const row = bench && ui.rows[Number(bench[1])];
+      setMessage(row ? row.error : ui.benchMsg, "nok", err.message);
+      const input = row && (bench[2] === "name" ? row.name : row.folder);
+      if (input) { input.setAttribute("aria-invalid", "true"); input.focus(); }
     } else if (ref) {
       setMessage(ref.error, "nok", err.message);
       ref.input.setAttribute("aria-invalid", "true");
@@ -126,17 +130,97 @@ function adminView() {
     updateDirty();
   }
 
+  /* Saved benches keep their id; a new row has none and gets the next id from the server. */
+  function benchDraft(settings) {
+    return settings.benches.map(({ id, name, log_dir: logDir }) => ({ id, name, log_dir: logDir }));
+  }
+
+  function savedBenches() {
+    return benchDraft(ctx.settings);
+  }
+
+  function statusLine(bench) {
+    const saved = ctx.settings.benches.find((b) => b.id && b.id === bench.id);
+    if (!saved || saved.log_dir !== bench.log_dir) return el("span", { class: "muted", text: "Not saved yet" });
+    const w = saved.watch || {};
+    if (w.online) {
+      return el("span", { class: "status-ok" }, [icon("check"),
+        ` Connected · ${plural(w.runs_in_folder || 0, "test")} in folder · last scan ${(w.last_scan || "—").replace("T", " ")}`]);
+    }
+    return el("span", { class: "status-nok" }, [icon("cross"), ` Offline · ${w.error || "folder not reached yet"}`]);
+  }
+
+  function renderBenches() {
+    ui.rows = ctx.benches.map((bench, i) => {
+      const name = el("input", { value: bench.name, maxlength: "40", "aria-label": `Bench ${i + 1} name`, placeholder: "e.g. Bench 3" });
+      const folder = el("input", {
+        value: bench.log_dir, maxlength: "300", spellcheck: "false", "aria-label": `${bench.name || `Bench ${i + 1}`} log folder`,
+        placeholder: "\\\\LAPTOP-NAME\\MMARTE logs",
+      });
+      const error = el("p", { class: "field-err", role: "alert" });
+      const status = el("p", { class: "bench-status" }, statusLine(bench));
+      const edit = (key, input) => input.addEventListener("input", () => {
+        ctx.benches = ctx.benches.map((b, j) => (j === i ? { ...b, [key]: input.value } : b));
+        input.removeAttribute("aria-invalid");
+        error.textContent = "";
+        ui.benchMsg.textContent = "";
+      });
+      edit("name", name);
+      edit("log_dir", folder);
+      const browse = el("button", { type: "button", class: "btn btn-secondary", onclick: act(() => pickFor(i)) }, [icon("folder"), " Browse"]);
+      const remove = el("button", {
+        type: "button", class: "btn btn-secondary", text: "Remove", disabled: ctx.benches.length === 1,
+        onclick: () => { ctx.benches = ctx.benches.filter((_, j) => j !== i); ctx.picking = null; ui.picker.hidden = true; renderBenches(); },
+      });
+      const node = el("li", { class: `bench-row${ctx.picking === i ? " picking" : ""}` }, [name, folder, browse, remove, status, error]);
+      return { node, name, folder, error, status };
+    });
+    ui.benchList.replaceChildren(...ui.rows.map((r) => r.node));
+  }
+
   function renderWatch() {
-    const { log_dir: logDir, watch = {} } = ctx.settings;
-    ui.watched.textContent = logDir || "—";
-    const status = watch.error
-      ? el("span", { class: "status-nok" }, [icon("cross"), ` ${watch.error}`])
-      : el("span", { class: "status-ok" }, [icon("check"), " Watching"]);
-    ui.watch.replaceChildren(
-      el("dt", { text: "Status" }), el("dd", {}, status),
-      el("dt", { text: "Last scan" }), el("dd", { text: (watch.last_scan || "—").replace("T", " ") }),
-      el("dt", { text: "Tests in folder" }), el("dd", { text: watch.runs_in_folder ?? "—" }),
-    );
+    ctx.benches.forEach((bench, i) => ui.rows[i] && ui.rows[i].status.replaceChildren(statusLine(bench)));
+  }
+
+  function addBench() {
+    ctx.benches = ctx.benches.concat({ id: "", name: `Bench ${ctx.benches.length + 1}`, log_dir: "" });
+    renderBenches();
+    ui.rows[ui.rows.length - 1].folder.focus();
+  }
+
+  async function pickFor(i) {
+    ctx.picking = i;
+    ui.picker.hidden = false;
+    ui.pickerTitle.textContent = `Choose the log folder for ${ctx.benches[i].name || `bench ${i + 1}`}`;
+    renderBenches();
+    await browseTo(ctx.benches[i].log_dir || "");
+    if (!ctx.browse) await browseTo("");
+    ui.picker.scrollIntoView({ block: "nearest" });
+  }
+
+  function useFolder() {
+    const i = ctx.picking;
+    if (i === null || !ctx.browse || !ctx.browse.path) return;
+    ctx.benches = ctx.benches.map((b, j) => (j === i ? { ...b, log_dir: ctx.browse.path } : b));
+    ctx.picking = null;
+    ui.picker.hidden = true;
+    renderBenches();
+  }
+
+  async function saveBenches() {
+    ui.benchMsg.textContent = "Saving…";
+    try {
+      ctx.settings = await sendJson("/api/admin/settings", "PUT", { benches: ctx.benches, values: savedValues(ctx.settings) });
+      ctx.benches = benchDraft(ctx.settings);
+      renderBenches();
+      ui.benchMsg.textContent = "";
+      state.benches = [];          // register filter re-reads the list
+      toast(`Saved ${plural(ctx.benches.length, "bench", "benches")}. New tests appear automatically.`);
+    } catch (err) {
+      if (err.status === 401) throw err;
+      ui.benchMsg.textContent = "";
+      showError(err);
+    }
   }
 
   async function browseTo(path) {
@@ -163,44 +247,40 @@ function adminView() {
     }, [icon("folder"), d.name]))) : [el("li", { class: "muted dir-empty", text: "No sub-folders" })]));
     ui.found.textContent = b.path ? `${plural(b.log_files, "MMARTE log file")} · ${plural(b.runs, "test")} found here` : "Choose a drive";
     if (document.activeElement !== ui.pathInput) ui.pathInput.value = b.path;
-    ui.watchBtn.disabled = !b.path;
+    ui.useBtn.disabled = !b.path;
   }
 
-  async function watchFolder() {
-    ui.folderErr.textContent = "";
-    try {
-      const values = savedValues(ctx.settings);
-      ctx.settings = await sendJson("/api/admin/settings", "PUT", { log_dir: ctx.browse.path, values });
-      renderWatch();
-      updateDirty();
-      toast(`Now watching ${ctx.settings.log_dir}. New tests appear automatically.`);
-    } catch (err) {
-      if (err.status === 401) throw err;
-      showError(err);
-    }
-  }
-
-  function folderCard() {
-    ui.watched = el("code", { class: "path" });
-    ui.watch = el("dl", { class: "watch-meta" });
+  function benchesCard() {
+    ui.benchList = el("ul", { class: "bench-rows", "aria-label": "Benches" });
+    ui.benchMsg = el("span", { class: "form-msg nok", role: "status", "aria-live": "polite" });
     ui.folderErr = el("p", { class: "field-err", role: "alert" });
     ui.crumbs = el("ol", { class: "crumbs", "aria-label": "Browse path" });
     ui.up = el("button", { type: "button", class: "btn btn-secondary", onclick: act(() => browseTo(ctx.browse.parent ?? "")) }, [icon("up"), " Up"]);
     ui.dirs = el("ul", { class: "dirs", "aria-label": "Sub-folders" });
     ui.found = el("p", { class: "found" });
-    ui.pathInput = el("input", { type: "text", class: "path-input", "aria-label": "Folder path", placeholder: "Type a folder path, e.g. D:\\Gear Box Test Bench\\SOP_Recordings", spellcheck: "false" });
-    ui.watchBtn = el("button", { type: "button", class: "btn btn-primary", text: "Watch this folder", disabled: true, onclick: act(watchFolder) });
+    ui.pathInput = el("input", { type: "text", class: "path-input", "aria-label": "Folder path", placeholder: "Type a folder path, e.g. \\\\LAPTOP-3\\MMARTE logs", spellcheck: "false" });
+    ui.useBtn = el("button", { type: "button", class: "btn btn-primary", text: "Use this folder", disabled: true, onclick: useFolder });
+    ui.pickerTitle = el("h3", {});
+    const close = el("button", { type: "button", class: "btn btn-secondary", text: "Cancel",
+      onclick: () => { ctx.picking = null; ui.picker.hidden = true; renderBenches(); } });
     const go = (event) => { event.preventDefault(); act(() => browseTo(ui.pathInput.value.trim()))(); };
+    ui.picker = el("div", { class: "picker", hidden: true }, [
+      ui.pickerTitle,
+      el("div", { class: "picker-head" }, [ui.up, ui.crumbs]),
+      ui.dirs,
+      el("form", { class: "path-form", onsubmit: go }, [ui.pathInput, el("button", { type: "submit", class: "btn btn-secondary", text: "Go" })]),
+      el("div", { class: "picker-foot" }, [ui.found, close, ui.useBtn]),
+      ui.folderErr,
+    ]);
     return el("section", { class: "card" }, [
-      el("h2", { text: "Log folder" }),
-      el("p", { class: "watched" }, [el("span", { class: "muted", text: "Watching " }), ui.watched]),
-      ui.watch,
-      el("div", { class: "picker" }, [
-        el("div", { class: "picker-head" }, [ui.up, ui.crumbs]),
-        ui.dirs,
-        el("form", { class: "path-form", onsubmit: go }, [ui.pathInput, el("button", { type: "submit", class: "btn btn-secondary", text: "Go" })]),
-        el("div", { class: "picker-foot" }, [ui.found, ui.watchBtn]),
-        ui.folderErr,
+      el("h2", { text: "Benches" }),
+      el("p", { class: "muted", text: "One row per bench laptop: a name for the wall and the folder its MMARTE saves logs to (usually a shared folder on that laptop, e.g. \\\\LAPTOP-3\\MMARTE logs). A laptop that is off can still be added; it shows as offline." }),
+      ui.benchList,
+      ui.picker,
+      el("div", { class: "save-actions bench-actions" }, [
+        ui.benchMsg,
+        el("button", { type: "button", class: "btn btn-secondary", text: "Add bench", onclick: addBench }),
+        el("button", { type: "button", class: "btn btn-primary", text: "Save benches", onclick: act(saveBenches) }),
       ]),
     ]);
   }
@@ -235,7 +315,7 @@ function adminView() {
     ui.save.disabled = true;
     ui.barMsg.textContent = "Saving…";
     try {
-      ctx.settings = await sendJson("/api/admin/settings", "PUT", { log_dir: ctx.settings.log_dir, values });
+      ctx.settings = await sendJson("/api/admin/settings", "PUT", { benches: savedBenches(), values });
       discard();
       renderWatch();
       toast("Saved. Tests in the log folder are being re-checked with the new limits.");
@@ -264,7 +344,7 @@ function adminView() {
     ui.discard = el("button", { type: "button", class: "btn btn-secondary", text: "Discard", disabled: true, onclick: discard });
     ui.barMsg = el("span", { class: "form-msg nok", role: "status", "aria-live": "polite" });
     return el("div", { class: "save-bar" }, [
-      el("p", { class: "save-note", text: "Saving re-checks every test still in the log folder with the new limits." }),
+      el("p", { class: "save-note", text: "Saving re-checks every test still in the benches' log folders with the new limits." }),
       ui.barMsg,
       el("div", { class: "save-actions" }, [
         el("button", { type: "button", class: "btn btn-secondary", text: "Scan now", onclick: act(scanNow) }),
@@ -284,12 +364,12 @@ function adminView() {
         el("h1", { class: "page-title", text: "Admin" }),
         el("button", { type: "button", class: "btn btn-secondary", text: "Sign out", onclick: act(signOut) }),
       ]),
-      folderCard(),
+      benchesCard(),
       fieldsCard("Pass / fail limits", groups),
       fieldsCard("Scanning", scanning),
       saveBar(),
     );
-    renderWatch();
+    renderBenches();
   }
 
   async function load() {
@@ -297,16 +377,15 @@ function adminView() {
     if (!session.authenticated) return showLogin(session);
     ctx.settings = await api("/api/admin/settings");
     ctx.draft = draftOf(ctx.settings);
+    ctx.benches = benchDraft(ctx.settings);
     renderAdmin();
-    await browseTo(ctx.settings.log_dir || "");
-    if (!ctx.browse) await browseTo("");
     return null;
   }
 
   /* Live updates only refresh the watcher status; never clobber edits or the login form. */
   async function updateWatch() {
     const latest = await api("/api/admin/settings");
-    ctx.settings = { ...ctx.settings, log_dir: latest.log_dir, watch: latest.watch };
+    ctx.settings = { ...ctx.settings, benches: latest.benches };
     renderWatch();
   }
 

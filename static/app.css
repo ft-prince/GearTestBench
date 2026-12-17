@@ -418,3 +418,55 @@ tr.flash { animation: rowflash 1.2s ease-out 3; }
 .operator-meta dt { color: var(--muted, #6b7280); text-align: right; }
 .operator-meta dd { margin: 0; text-align: left; font-weight: 700; }
 .operator-wait { font-size: 2rem; margin: 0; }
+
+/* wall: all benches on the shop-floor TV. Whole tile takes the status colour so it reads from across the hall. */
+.view:has(> .wall) { max-width: none; }
+.wall-head, .bench-title { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.wall-head .page-title, .bench-title .page-title { margin: 0; }
+.wall-head .btn { margin-left: auto; }
+.bench-title .back { flex-basis: 100%; }
+.wall { list-style: none; margin: 0; padding: 0; display: grid; gap: 18px;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); }
+@media (min-width: 1400px) {
+  .wall { grid-template-columns: repeat(4, 1fr); }
+  .bench-tile { min-height: calc((100vh - 230px) / 2); }
+}
+.bench-tile { display: flex; flex-direction: column; gap: 14px; height: 100%; padding: 22px 24px; border-radius: 14px;
+  text-decoration: none; color: #fff; box-shadow: var(--shadow); border: 3px solid transparent; }
+.bench-tile:focus-visible { outline: 4px solid var(--focus); outline-offset: 3px; }
+.bench-tile:hover { filter: brightness(1.06); }
+.bench-tile.ok { background: var(--ok); }
+.bench-tile.nok { background: var(--nok); }
+.bench-tile.pending { background: #9a6412; }
+.bench-tile.offline { background: #6f7072; }
+.bench-tile.idle { background: var(--card); color: var(--heading); border-color: var(--border); }
+.bench-tile.flash { border-color: #fff; animation: pulse 1s 4; }
+.tile-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.tile-name { font-size: clamp(1.3rem, 1.8vw, 2.4rem); font-weight: 800; }
+.tile-verdict { display: flex; align-items: center; gap: .25em; margin: auto 0; font-weight: 800; line-height: 1;
+  font-size: clamp(2.6rem, 4.6vw, 7rem); }
+.tile-verdict .icon { width: .8em; height: .8em; }
+.bench-tile.idle .tile-verdict, .bench-tile.offline .tile-verdict { font-size: clamp(1.6rem, 2.4vw, 3.4rem); }
+.tile-meta { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; font-size: clamp(1rem, 1.1vw, 1.5rem); }
+.tile-meta dt { opacity: .85; }
+.tile-meta dd { margin: 0; font-weight: 700; overflow-wrap: anywhere; }
+.tile-error { margin: 0; font-size: .95rem; }
+.tile-counts { display: flex; gap: 14px; margin: 0; font-size: clamp(1rem, 1.1vw, 1.5rem); font-weight: 700; }
+.bench-tile .qr-code { color: inherit; }
+.conn { display: inline-flex; align-items: center; gap: 6px; padding: 4px 12px; border-radius: 999px; font-weight: 700;
+  font-size: clamp(.85rem, .9vw, 1.2rem); background: rgba(255, 255, 255, .92); color: var(--heading); }
+.conn .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); }
+.conn.off .dot { background: var(--nok); }
+.bench-pick { font: inherit; padding: 8px 10px; border: 1px solid #cfd3da; border-radius: 6px; background: #fff; }
+
+/* admin: bench list */
+.bench-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }
+.bench-row { display: grid; grid-template-columns: minmax(140px, 220px) 1fr auto auto; gap: 10px; align-items: start;
+  padding: 12px; border: 1px solid var(--border); border-radius: 8px; }
+.bench-row input { font: inherit; padding: 8px 10px; border: 1px solid #cfd3da; border-radius: 6px; width: 100%; }
+.bench-row input[aria-invalid="true"] { border-color: var(--nok); background: var(--nok-bg); }
+.bench-row .bench-status { grid-column: 1 / -1; margin: 0; font-size: .9rem; }
+.bench-row .field-err { grid-column: 1 / -1; }
+.bench-row.picking { border-color: var(--focus); }
+@media (max-width: 760px) { .bench-row { grid-template-columns: 1fr; } }
+.bench-actions { justify-content: flex-end; align-items: center; margin-top: 14px; flex-wrap: wrap; }

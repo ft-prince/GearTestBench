@@ -1,6 +1,9 @@
-"""Central run database: one row per bench run, keyed by run id, searchable by QR code.
+"""Central run database: one row per bench run, searchable by QR code.
 
-ponytail: SQLite file (DB_PATH). Several benches sharing one register -> move to a server DB
+Run key = "<YYYYMMDD_HHMMSS>-<bench id>": the MMARTE timestamp alone collides when two of the benches
+start a test in the same second. Timestamp first, so ORDER BY run_id is still newest-first.
+
+ponytail: SQLite file (DB_PATH), written by this one server for all benches. Several servers sharing one register -> move to a server DB
 (Postgres/MSSQL) behind the same functions.
 """
 import datetime
@@ -27,9 +30,20 @@ MIGRATIONS = ["ALTER TABLE runs ADD COLUMN files_present INTEGER NOT NULL DEFAUL
               "ALTER TABLE runs ADD COLUMN override_result TEXT NOT NULL DEFAULT ''",
               "ALTER TABLE runs ADD COLUMN override_by TEXT NOT NULL DEFAULT ''",
               "ALTER TABLE runs ADD COLUMN override_reason TEXT NOT NULL DEFAULT ''",
-              "ALTER TABLE runs ADD COLUMN override_at TEXT NOT NULL DEFAULT ''"]
+              "ALTER TABLE runs ADD COLUMN override_at TEXT NOT NULL DEFAULT ''",
+              "ALTER TABLE runs ADD COLUMN bench TEXT NOT NULL DEFAULT ''",
+              # runs from the single-bench version belonged to the first bench
+              "UPDATE runs SET bench = '1', run_id = run_id || '-1' WHERE bench = '' AND run_id NOT LIKE '%-%'"]
 EFFECTIVE = "COALESCE(NULLIF(override_result, ''), result)"   # a supervisor override wins over the judged result
 MAX_OVERRIDE_REASON = 500
+
+
+def run_key(bench_id, timestamp):
+    return f"{timestamp}-{bench_id}"
+
+
+def bench_of(run_id):
+    return run_id.partition("-")[2]
 
 
 _ready = set()      # DB paths already migrated in this process
@@ -65,20 +79,20 @@ def now():
 
 def record(run_id, result, reasons, steps, files_present, limits_version=""):
     """Insert or refresh a judged run. Never touches the QR code. steps: JSON-able, without charts."""
-    query("""INSERT INTO runs (run_id, result, checked_at, reasons, steps, files_present, limits_version)
-             VALUES (?, ?, ?, ?, ?, ?, ?)
+    query("""INSERT INTO runs (run_id, bench, result, checked_at, reasons, steps, files_present, limits_version)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(run_id) DO UPDATE SET result=excluded.result, checked_at=excluded.checked_at,
              reasons=excluded.reasons, steps=excluded.steps, files_present=excluded.files_present,
              limits_version=excluded.limits_version""",
-          (run_id, result, now(), "\n".join(reasons), json.dumps(steps), files_present, limits_version))
+          (run_id, bench_of(run_id), result, now(), "\n".join(reasons), json.dumps(steps), files_present, limits_version))
 
 
 def set_qr(run_id, qr):
     qr = qr.strip()
     if len(qr) > MAX_QR_LEN or not qr.isprintable():
         raise ValueError(f"QR code must be printable text, at most {MAX_QR_LEN} characters")
-    query("""INSERT INTO runs (run_id, qr, result, checked_at) VALUES (?, ?, 'INCOMPLETE', ?)
-             ON CONFLICT(run_id) DO UPDATE SET qr=excluded.qr""", (run_id, qr, now()))
+    query("""INSERT INTO runs (run_id, bench, qr, result, checked_at) VALUES (?, ?, ?, 'INCOMPLETE', ?)
+             ON CONFLICT(run_id) DO UPDATE SET qr=excluded.qr""", (run_id, bench_of(run_id), qr, now()))
 
 
 def set_override(run_id, result, by, reason):
@@ -98,14 +112,14 @@ def set_override(run_id, result, by, reason):
           (result, by, reason, now() if result else "", run_id))
 
 
-def find(text="", result="", limit=None):
-    """Runs whose run id, QR code or result contains text (optionally one result), newest first."""
+def find(text="", result="", limit=None, bench=""):
+    """Runs whose run id, QR code or result contains text (optionally one result / one bench), newest first."""
     like = "%" + text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     sql = (f"SELECT * FROM runs WHERE (run_id LIKE ?1 ESCAPE '\\' OR qr LIKE ?1 ESCAPE '\\' OR {EFFECTIVE} LIKE ?1 ESCAPE '\\')"
-           f" AND (?2 = '' OR {EFFECTIVE} = ?2) ORDER BY run_id DESC")
-    args = [like, result if result in RESULTS else ""]
+           f" AND (?2 = '' OR {EFFECTIVE} = ?2) AND (?3 = '' OR bench = ?3) ORDER BY run_id DESC")
+    args = [like, result if result in RESULTS else "", bench]
     if limit:
-        sql += " LIMIT ?3"
+        sql += " LIMIT ?4"
         args.append(int(limit))
     return query(sql, args)
 
@@ -115,19 +129,20 @@ def get(run_id):
     return rows[0] if rows else None
 
 
-def counts_by_day(first_day):
+def counts_by_day(first_day, bench=""):
     """{'YYYYMMDD': {'OK': n, 'NOK': n, 'INCOMPLETE': n}} for runs recorded on/after first_day (YYYYMMDD)."""
     out = {}
     for r in query(f"SELECT substr(run_id, 1, 8) AS day, {EFFECTIVE} AS eff, COUNT(*) AS n FROM runs "
-                   "WHERE run_id >= ? GROUP BY day, eff", (first_day,)):
+                   "WHERE run_id >= ? AND (? = '' OR bench = ?) GROUP BY day, eff", (first_day, bench, bench)):
         out.setdefault(r["day"], {})[r["eff"]] = r["n"]
     return out
 
 
-def nok_steps(first_day):
+def nok_steps(first_day, bench=""):
     """Count of NOK per step name for runs on/after first_day. ponytail: scans JSON in Python; fine to ~100k runs."""
     counts = {}
-    for r in query(f"SELECT steps FROM runs WHERE {EFFECTIVE} = 'NOK' AND run_id >= ?", (first_day,)):
+    for r in query(f"SELECT steps FROM runs WHERE {EFFECTIVE} = 'NOK' AND run_id >= ? AND (? = '' OR bench = ?)",
+                   (first_day, bench, bench)):
         for s in json.loads(r["steps"]):
             if s.get("ok") is False:
                 key = f"{s['no']} {s['name']}"
