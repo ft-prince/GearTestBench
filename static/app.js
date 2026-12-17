@@ -29,7 +29,7 @@ const state = {
   supervisorLogin: false, // server has a supervisor/admin password
 };
 
-/* Operators see only OK / NOK; step details, reasons, charts, reports and overrides need a supervisor. */
+/* Everyone sees every page; only result overrides (and Admin) need a sign-in. */
 function isSupervisor() {
   return state.role === "supervisor" || state.role === "admin";
 }
@@ -369,51 +369,7 @@ function benchMissing() {
   return null;
 }
 
-/* Operator screen: one big verdict for the kit on the bench, nothing else (Marelli, Dec 2026). */
-function operatorView(benchId) {
-  async function refresh() {
-    let summary;
-    try {
-      summary = await api(`/api/summary?${benchQuery(benchId)}`);
-    } catch (err) {
-      if (err.status === 404) return benchMissing();
-      throw err;
-    }
-    const run = summary.latest;
-    if (!run) {
-      setView(benchTitle(summary, benchId), el("section", { class: "card operator-screen pending" }, [
-        el("p", { class: "operator-wait", text: "Waiting for the first test…" }),
-      ]));
-      return summary.error || null;
-    }
-    noteResult(run.run_id, run.result);
-    const s = statusOf(run.result);
-    const word = { OK: "OK", NOK: "NOK", INCOMPLETE: "Testing…" }[run.result] || "Testing…";
-    setView(benchTitle(summary, benchId), el("section", { class: `card operator-screen ${s.cls}${flashClass(run.run_id)}`, role: "status", "aria-live": "polite" }, [
-      el("div", { class: "operator-verdict" }, [icon(s.icon), el("span", { text: word })]),
-      el("dl", { class: "operator-meta" }, [
-        el("dt", { text: "Kit serial" }), el("dd", { class: "qr-code", text: run.qr || "—" }),
-        el("dt", { text: "Recorded" }), el("dd", { text: run.recorded || "—" }),
-      ]),
-    ]));
-    return summary.error || null;
-  }
-  return { name: "bench", refresh };
-}
-
-function supervisorOnly(name, title) {
-  async function refresh() {
-    setView(el("h1", { class: "page-title", text: title }),
-      card("Supervisor sign-in needed", el("p", {}, [
-        "This page is for supervisors and admins. ",
-        el("a", { href: "#/login", text: "Sign in" }),
-      ])));
-  }
-  return { name, refresh };
-}
-
 function dashboardView(benchId) {
-  if (!isSupervisor()) return operatorView(benchId);
   async function refresh() {
     let summary, list;
     try {
@@ -431,9 +387,7 @@ function dashboardView(benchId) {
       benchTitle(summary, benchId),
       renderKpis(summary.today),
       renderHero(summary.latest),
-      isSupervisor()
-        ? el("div", { class: "grid-2" }, [renderTrend(summary.daily || []), renderPareto(summary.nok_by_step || [])])
-        : renderTrend(summary.daily || []),
+      el("div", { class: "grid-2" }, [renderTrend(summary.daily || []), renderPareto(summary.nok_by_step || [])]),
       card("Recent tests", el("div", {}, [
         runsTable(list.runs, false),
         el("p", { class: "card-foot" }, el("a", { href: "#/runs" }, ["Open test register ", icon("right")])),
@@ -508,7 +462,6 @@ function wallView() {
 /* ---------- register ---------- */
 
 function registerView() {
-  if (!isSupervisor()) return supervisorOnly("runs", "Test register");
   const reg = state.register;
   const results = el("div", { class: "register-results", "aria-live": "polite" });
   const exportLink = el("a", { class: "btn btn-secondary", text: "Export to Excel (CSV)" });
@@ -547,7 +500,7 @@ function registerView() {
     list.runs.forEach((r) => noteResult(r.run_id, r.result));
     results.replaceChildren(
       el("p", { class: "muted count", text: `${list.runs.length} test${list.runs.length === 1 ? "" : "s"}` }),
-      runsTable(list.runs, isSupervisor()),
+      runsTable(list.runs, true),
     );
   }
 
@@ -560,7 +513,7 @@ function registerView() {
   setView(
     el("h1", { class: "page-title", text: "Test register" }),
     el("section", { class: "card" }, [
-      el("div", { class: "toolbar" }, [search, benchPick, chips, isSupervisor() ? exportLink : null]),
+      el("div", { class: "toolbar" }, [search, benchPick, chips, exportLink]),
       results,
     ]),
   );
@@ -722,14 +675,11 @@ function detailView(runId) {
         el("div", { class: "muted", text: `Checked ${(run.checked_at || "—").replace("T", " ")}` }),
         overrideNote(run),
       ]),
-      isSupervisor()
-        ? el("a", { class: "btn btn-secondary", href: `/run/${encodeURIComponent(run.run_id)}/report.html`, text: "Download report" })
-        : null,
+      el("a", { class: "btn btn-secondary", href: `/run/${encodeURIComponent(run.run_id)}/report.html`, text: "Download report" }),
     ]));
-    if (!isSupervisor()) return;
     parts.meta.replaceChildren(card("Test header", headerMeta(run.header)));
     const ovKey = JSON.stringify([run.override, run.judged]);
-    if (ovKey !== parts.ovKey && (run.judged === "OK" || run.judged === "NOK")) {
+    if (isSupervisor() && ovKey !== parts.ovKey && (run.judged === "OK" || run.judged === "NOK")) {
       parts.ovKey = ovKey;
       parts.override.replaceChildren(card("Supervisor override", overrideForm(run, () => guarded(refresh))));
     }
@@ -756,16 +706,9 @@ function detailView(runId) {
     }
     if (!parts.form) {
       parts.form = qrForm(run, renderRun);
-      const back = isSupervisor()
-        ? el("a", { class: "back", href: "#/runs" }, [icon("left"), " Back to register"])
-        : el("a", { class: "back", href: `#/bench/${encodeURIComponent(run.bench || "")}` }, [icon("left"), " Back"]);
-      if (isSupervisor()) {
-        setView(back, parts.banner, el("div", { class: "grid-2" }, [parts.meta, card("Gearbox identity", parts.form)]),
-          parts.override, parts.why, parts.steps);
-      } else {
-        setView(back, parts.banner, card("Gearbox identity", parts.form),
-          el("p", { class: "operator-note", text: "Step details are available after supervisor sign-in." }));
-      }
+      const back = el("a", { class: "back", href: `#/bench/${encodeURIComponent(run.bench || "")}` }, [icon("left"), " Back to bench"]);
+      setView(back, parts.banner, el("div", { class: "grid-2" }, [parts.meta, card("Gearbox identity", parts.form)]),
+        parts.override, parts.why, parts.steps);
       parts.form.querySelector("input").focus();
     }
     parts.form.update(run);
@@ -786,8 +729,6 @@ async function loadSession() {
   }
   const link = document.getElementById("nav-login");
   link.textContent = isSupervisor() ? `${state.role === "admin" ? "Admin" : "Supervisor"} · sign out` : "Supervisor sign-in";
-  document.querySelector('.nav a[data-route="runs"]').hidden = !isSupervisor();
-  document.getElementById("scan-meta").hidden = !isSupervisor();
 }
 
 function loginView() {

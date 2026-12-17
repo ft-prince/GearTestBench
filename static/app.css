@@ -434,7 +434,8 @@ tr.flash { animation: rowflash 1.2s ease-out 3; }
 .bench-tile { display: flex; flex-direction: column; gap: 14px; height: 100%; padding: 22px 24px; border-radius: 14px;
   text-decoration: none; color: #fff; box-shadow: var(--shadow); border: 3px solid transparent; }
 .bench-tile:focus-visible { outline: 4px solid var(--focus); outline-offset: 3px; }
-.bench-tile:hover { filter: brightness(1.06); }
+.bench-tile:hover { filter: brightness(1.06); color: #fff; }
+.bench-tile.idle:hover { color: var(--heading); }
 .bench-tile.ok { background: var(--ok); }
 .bench-tile.nok { background: var(--nok); }
 .bench-tile.pending { background: #9a6412; }

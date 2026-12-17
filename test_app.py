@@ -272,18 +272,17 @@ def test_typed_qr_is_not_overwritten_by_folder_serial(tmp_path, monkeypatch):
     assert db.get(run_id)["qr"] == "TYPED-1"
 
 
-def test_operator_sees_only_ok_nok(tmp_path, monkeypatch):
+def test_anyone_can_view_but_only_a_supervisor_overrides(tmp_path, monkeypatch):
     _, client = setup(tmp_path, monkeypatch, role="operator")
     app.live.scan()
-    assert client.get("/api/runs").status_code == 401                     # no test register for operators
+    assert client.get("/api/runs").status_code == 200
     detail = client.get(f"/api/runs/{KEY}").get_json()
-    assert detail["result"] == "NOK" and detail["steps"] == [] and detail["reasons"] == [] and detail["header"] == {}
+    assert detail["result"] == "NOK" and detail["steps"] and detail["reasons"]
     s = client.get("/api/summary").get_json()
-    assert set(s) == {"error", "latest"}                                    # no counts, trend, pareto or folder
-    assert s["latest"]["result"] == "NOK" and s["latest"]["steps"] == [] and s["latest"]["reasons"] == []
-    assert client.get(f"/run/{KEY}/report.html").status_code == 401
-    assert client.get("/export.csv").status_code == 401
-    assert client.post(f"/api/runs/{KEY}/qr", json={"qr": "GB-1"}).status_code == 200   # operator scans the QR
+    assert {"today", "daily", "nok_by_step", "latest"} <= set(s)
+    assert client.get(f"/run/{KEY}/report.html").status_code == 200
+    assert client.get("/export.csv").status_code == 200
+    assert client.post(f"/api/runs/{KEY}/qr", json={"qr": "GB-1"}).status_code == 200
     assert client.post(f"/api/runs/{KEY}/override", json={"result": "OK", "by": "x", "reason": "y"}).status_code == 401
 
 
@@ -299,9 +298,9 @@ def test_supervisor_login(tmp_path, monkeypatch):
     assert client.get(f"/api/runs/{KEY}").get_json()["steps"]
     assert client.get("/api/admin/settings").status_code == 401        # supervisor is not admin
     client.post("/api/logout")
-    assert client.get(f"/api/runs/{KEY}").get_json()["steps"] == []
+    assert client.get("/api/session").get_json()["role"] == "operator"
     assert client.post("/api/login", json={"password": "adm"}).get_json()["role"] == "admin"
-    assert client.get(f"/api/runs/{KEY}").get_json()["steps"]          # admin is also supervisor
+    assert client.get("/api/admin/settings").status_code == 200
 
 
 def test_supervisor_login_not_set_up(tmp_path, monkeypatch):
@@ -381,7 +380,7 @@ def test_same_timestamp_on_two_benches_stays_two_runs(tmp_path, monkeypatch):
     assert "Bench 2" in client.get("/export.csv?bench=2").data.decode("utf-8-sig")
 
 
-def test_wall_shows_every_bench_and_hides_counts_from_operators(tmp_path, monkeypatch):
+def test_wall_shows_every_bench_with_counts_to_everyone(tmp_path, monkeypatch):
     client = two_benches(tmp_path, monkeypatch)
     wall = {b["name"]: b for b in client.get("/api/benches").get_json()["benches"]}
     assert list(wall) == ["Bench 1", "Bench 2", "Bench 3"]
@@ -390,7 +389,7 @@ def test_wall_shows_every_bench_and_hides_counts_from_operators(tmp_path, monkey
     assert "today" in wall["Bench 1"]
     operator = app.app.test_client()
     b = operator.get("/api/benches").get_json()["benches"][0]
-    assert "today" not in b and b["latest"]["reasons"] == [] and b["latest"]["result"] in ("OK", "NOK")
+    assert "today" in b and b["latest"]["result"] in ("OK", "NOK")
 
 
 def test_runs_from_the_single_bench_version_move_to_bench_1(tmp_path, monkeypatch):

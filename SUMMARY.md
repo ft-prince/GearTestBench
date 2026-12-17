@@ -18,7 +18,7 @@
 | More sample runs? | 10 OK kits + 1 NG kit sent | All 11 kits are in `samples_dec2026/` and tested one by one |
 | Where does the kit serial / QR come from? | Oil tank sticker | MMARTE saves each kit as `<serial>/AA/*.xls`. The folder name now fills the QR field automatically. A typed or scanned code is never overwritten. |
 | Who can override a result? | Separate supervisor login | `SUPERVISOR_PASSWORD`; supervisor sets OK/NOK with name + reason; judged result kept beside it (DB, CSV, report) |
-| Operator sees what? | Only green/red; details for supervisor | Operator screens and API return OK/NOK only. Reasons, steps, charts, report and CSV need a supervisor sign-in |
+| Operator sees what? | Everything (changed 17 Dec 2026: show everything) | Anyone can open the wall, bench dashboards, register, test details, charts, report and CSV. Only overrides and Admin need a sign-in |
 
 ## How to run (bench PC)
 **Windows bench PC (normal way):** copy the folder, double-click `start_bench.bat`. The first run sets up Python packages and opens `bench_config.bat` for the two passwords. After that it starts the server and opens the dashboard. Then go to Admin and pick the MMARTE folder once. `start_bench.bat --autostart` makes it start by itself at every Windows logon.
@@ -30,7 +30,7 @@ Manual / other OS:
 python -m venv .venv && .venv/bin/pip install -r requirements.txt      # Windows: .venv\Scripts\pip
 .venv/bin/python app.py            # open http://127.0.0.1:8000  ->  Admin  ->  pick the MMARTE folder
 ```
-- **Set `SUPERVISOR_PASSWORD`** (supervisor: details, reports, overrides) and `ADMIN_PASSWORD` (admin: settings, also supervisor). Details are never shown without a sign-in, even on the bench PC.
+- **Set `SUPERVISOR_PASSWORD`** (supervisor: result overrides) and `ADMIN_PASSWORD` (admin: settings, also supervisor). Viewing needs no sign-in.
 - `HOST=0.0.0.0` to open the dashboard from other PCs on the LAN; then set `ADMIN_PASSWORD` (without it, Admin only works on the bench PC itself) and `SECRET_KEY`.
 - Served by `waitress` (production server). Data: `bench.db` (SQLite: runs + settings).
 - Demo without the bench: `.venv/bin/python simulate_bench.py <folder> --gap 4 [--ok] [--skip "Clutch Sequence"]`.
@@ -43,10 +43,9 @@ One server watches every bench laptop. Each laptop runs MMARTE and writes the sa
 - **Admin → Benches**: one row per laptop, with a name and the folder its MMARTE saves to. Usually the folder is shared read-only on that laptop as `\\LAPTOP-NAME\MMARTE logs`. A laptop that is off can still be added; it shows as *Offline*.
 - **Home page = the wall** for the 60" screen. Each bench is a tile that turns green (OK), red (NOK), amber (Testing…) or grey (Offline). It also shows the kit serial and the time. *Full screen* hides the browser frame.
 - **Click a tile**:
-  - an operator sees that bench's big verdict;
-  - a supervisor sees that bench's dashboard (counts, trend, NOK by step, recent tests) and the register filtered to it.
+  - anyone sees that bench's dashboard (counts, trend, NOK by step, recent tests) and the register filtered to it.
   - An operator at a laptop can bookmark `http://SERVER:8000/#/bench/3`.
-- **Today's counts** appear on the tiles only when the screen is signed in as supervisor; operators see the verdict only.
+- **Today's counts** appear on every tile, signed in or not.
 - **Run ids** are `<MMARTE timestamp>-<bench id>`, so two benches starting in the same second stay two tests. Runs from the single-bench version move to bench 1 automatically.
 - **Server setup**:
   - The service must run as a domain user that can read the shares: services.msc → GearTestBench → Log On → *This account*. SYSTEM can't open other PCs' shares.
