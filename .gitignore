@@ -21,3 +21,6 @@ Bench test logs/
 *.pdf
 demo/ok_variant/
 demo_videos/
+
+# NSSM binary copied in on the bench PC
+nssm.exe
