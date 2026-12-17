@@ -727,8 +727,6 @@ async function loadSession() {
   } catch (err) {
     state.role = "operator";
   }
-  const link = document.getElementById("nav-login");
-  link.textContent = isSupervisor() ? `${state.role === "admin" ? "Admin" : "Supervisor"} · sign out` : "Supervisor sign-in";
 }
 
 function loginView() {

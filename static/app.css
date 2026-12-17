@@ -86,7 +86,7 @@ code { font-family: Consolas, "SF Mono", Menlo, monospace; font-size: .92em; }
 .nav a:hover { background: var(--page); color: var(--heading); }
 .nav a[aria-current="page"] { background: var(--brand-strong); color: #fff; }
 .nav a[aria-current="page"]:hover { background: var(--brand-strong-hover); color: #fff; }
-.nav .nav-login { margin-left: auto; }
+.nav .nav-admin { margin-left: auto; }
 .nav .nav-admin { display: inline-flex; align-items: center; gap: 6px; }
 
 .live-pill {
