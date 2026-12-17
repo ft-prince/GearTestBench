@@ -14,7 +14,8 @@ if not exist ".venv\Scripts\python.exe" (
 
 if exist "bench_config.bat" goto :configured
 rem Not inside ( ) on purpose: cmd expands %KEY% in a block before the line that sets it runs.
-for /f %%k in ('".venv\Scripts\python.exe" -c "import secrets; print(secrets.token_hex(32))"') do set KEY=%%k
+rem no quote at the start: cmd /c strips the first and last quote of a line that starts with one
+for /f %%k in ('.venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"') do set KEY=%%k
 > bench_config.bat echo rem Gear Test Monitoring settings. Change both passwords, then run start_bench.bat again.
 >> bench_config.bat echo set SUPERVISOR_PASSWORD=change-me-supervisor
 >> bench_config.bat echo set ADMIN_PASSWORD=change-me-admin
