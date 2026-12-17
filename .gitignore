@@ -12,10 +12,9 @@ demo/node_modules/
 bench_config.bat
 results.csv
 report.html
+logs/
 
-# Client data (Marelli logs, RFQ, proposal) and demo videos: kept out of the public repo
-sample_logs/
-samples_dec2026/
+# Client documents and demo videos stay out of the repo (sample_logs/ and samples_dec2026/ are included)
 Bench test logs/
 *.zip
 *.pptx

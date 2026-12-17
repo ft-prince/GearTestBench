@@ -14,8 +14,6 @@ from report import judge_steps, reasons
 SAMPLE = Path(__file__).parent / "sample_logs"
 RUN = "20260810_160925"
 HOUR = 3600
-# Marelli's logs are client data and are not in the public repo; these tests run only where they exist.
-pytestmark = pytest.mark.skipif(not SAMPLE.is_dir(), reason="sample_logs/ (client data) not present")
 STRICT = {**settings.DEFAULTS, "pressure_dip_max_ms": 50}   # the sample's 100 ms dip in step 6 -> NOK
 
 
@@ -27,6 +25,8 @@ def as_supervisor(client):
 
 def setup(tmp_path, monkeypatch, drop=(), age=HOUR, role="supervisor", values=STRICT):
     """Copy the sample run into a temp log folder, files last written `age` seconds ago."""
+    if not SAMPLE.is_dir():
+        pytest.skip("sample_logs/ not present")
     logs = tmp_path / "logs"
     shutil.copytree(SAMPLE, logs)
     for prefix in drop:

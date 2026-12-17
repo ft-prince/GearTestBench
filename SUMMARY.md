@@ -23,6 +23,8 @@
 ## How to run (bench PC)
 **Windows bench PC (normal way):** copy the folder, double-click `start_bench.bat`. The first run sets up Python packages and opens `bench_config.bat` for the two passwords. After that it starts the server and opens the dashboard. Then go to Admin and pick the MMARTE folder once. `start_bench.bat --autostart` makes it start by itself at every Windows logon.
 
+**Start automatically at boot (recommended for the bench): NSSM service.** Run `start_bench.bat` once, so the passwords are set. Then download NSSM from nssm.cc, copy `win64\nssm.exe` into this folder, right-click `install_service.bat` and choose *Run as administrator*. The app then runs as a Windows service. It starts at boot without anyone logging in, restarts by itself if it stops, and writes its log to `logs\server.log`. The dashboard also opens in the browser at logon. `install_service.bat --remove` uninstalls it. If MMARTE's folder is on a network drive, pick it in Admin by its `\\server\share` path, not by a drive letter, because services can't see mapped drives.
+
 Manual / other OS:
 ```
 python -m venv .venv && .venv/bin/pip install -r requirements.txt      # Windows: .venv\Scripts\pip
@@ -45,7 +47,8 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt      # Windows
 | `static/` | Dashboard, test register, test detail, admin (Renata theme, Open Sans bundled, works offline) |
 | `simulate_bench.py`, `demo/` | Bench simulator and the demo-video pipeline |
 | `test_app.py`, `test_bench_check.py` | 42 tests, including every Dec 2026 sample kit |
-| `samples_dec2026/` | Marelli's 10 OK + 1 NG kits, in MMARTE's `<serial>/AA/` layout |
+| `samples_dec2026/`, `sample_logs/` | Marelli's sample logs: the Dec 2026 kits (10 OK + 1 NG, `<serial>/AA/` layout) and the first Aug 2026 run |
+| `start_bench.bat`, `install_service.bat` | Windows: one-click start, and install as an auto-starting NSSM service |
 
 **Open:** real gap between files during a test (to set "missing file makes test NOK after", default 15 min), and whether the QR code can come from MMARTE/PLC instead of a scan.
 
