@@ -481,3 +481,4 @@ tr.flash { animation: rowflash 1.2s ease-out 3; }
 
 .import-note { flex-basis: 100%; font-size: 0.95rem; color: #9a6412; }
 .trend .bar-zero { fill: var(--border); }
+.trend .bar-val { fill: var(--heading); font-weight: 600; }

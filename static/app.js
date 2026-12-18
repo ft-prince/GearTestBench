@@ -27,7 +27,7 @@ const state = {
   lastResults: new Map(), // run_id -> last seen result (for highlight)
   highlight: new Set(),
   register: { q: "", result: "", bench: "", page: 0 },
-  trendDays: 14,          // chart period on the bench pages
+  trendDays: 0,           // chart period on the bench pages (0 = this month)
   benches: [],            // [{ id, name }] from /api/benches, for the register filter
   role: "operator",       // operator | supervisor | admin (from /api/session)
   supervisorLogin: false, // server has a supervisor/admin password
@@ -270,7 +270,9 @@ function periodLabel(days) {
 }
 
 function periodTitle(days) {
-  return days === 0 ? "This month" : `Last ${periodLabel(days)}`;
+  return days === 0
+    ? new Date().toLocaleDateString("en-GB", { month: "long", year: "numeric" })
+    : `Last ${periodLabel(days)}`;
 }
 
 function bucketLabel(iso, unit) {
@@ -288,7 +290,7 @@ function periodPicker(onPick) {
 }
 
 function renderTrend(daily, unit = "day", days = 14) {
-  const W = 640, H = 240, LEFT = 36, RIGHT = 8, TOP = 12, BOTTOM = 32;
+  const W = 640, H = 240, LEFT = 36, RIGHT = 8, TOP = 22, BOTTOM = 32;
   const plotW = W - LEFT - RIGHT, plotH = H - TOP - BOTTOM;
   const max = niceMax(Math.max(1, ...daily.map((d) => d.ok + d.nok)));
   const y = (v) => TOP + plotH - (v / max) * plotH;
@@ -311,6 +313,9 @@ function renderTrend(daily, unit = "day", days = 14) {
     if (day.ok + day.nok === 0) group.append(svg("rect", { x, y: TOP + plotH - 2, width: barW, height: 2, class: "bar-zero" }));
     group.append(svg("rect", { x, y: y(day.ok), width: barW, height: plotH + TOP - y(day.ok), class: "bar-ok" }));
     group.append(svg("rect", { x, y: y(day.ok + day.nok), width: barW, height: y(day.ok) - y(day.ok + day.nok), class: "bar-nok" }));
+    if (day.ok + day.nok > 0) {
+      group.append(svg("text", { x: x + barW / 2, y: y(day.ok + day.nok) - 5, class: "lbl bar-val", "text-anchor": "middle", text: day.ok + day.nok }));
+    }
     chart.append(group);
     if ((daily.length - 1 - i) % every === 0) {
       chart.append(svg("text", { x: x + barW / 2, y: H - 12, class: "lbl", "text-anchor": "middle", text: bucketLabel(day.date, unit) }));
@@ -332,7 +337,7 @@ function renderPareto(rows, days = 14) {
     })),
     el("span", { class: "pareto-count", text: r.count }),
   ]));
-  return card(`NOK by step · ${periodTitle(days).toLowerCase()}`, el("ol", { class: "pareto" }, items));
+  return card(`NOK by step · ${periodTitle(days)}`, el("ol", { class: "pareto" }, items));
 }
 
 function filesCell(run) {
