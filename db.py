@@ -33,7 +33,10 @@ MIGRATIONS = ["ALTER TABLE runs ADD COLUMN files_present INTEGER NOT NULL DEFAUL
               "ALTER TABLE runs ADD COLUMN override_at TEXT NOT NULL DEFAULT ''",
               "ALTER TABLE runs ADD COLUMN bench TEXT NOT NULL DEFAULT ''",
               # runs from the single-bench version belonged to the first bench
-              "UPDATE runs SET bench = '1', run_id = run_id || '-1' WHERE bench = '' AND run_id NOT LIKE '%-%'"]
+              "UPDATE runs SET bench = '1', run_id = run_id || '-1' WHERE bench = '' AND run_id NOT LIKE '%-%'",
+              # thousands of kits per bench: per-bench newest-first lookups, and failed steps without parsing JSON
+              "CREATE INDEX IF NOT EXISTS runs_bench_run ON runs (bench, run_id)",
+              "ALTER TABLE runs ADD COLUMN failed TEXT"]
 EFFECTIVE = "COALESCE(NULLIF(override_result, ''), result)"   # a supervisor override wins over the judged result
 MAX_OVERRIDE_REASON = 500
 
@@ -77,14 +80,20 @@ def now():
     return datetime.datetime.now().isoformat(timespec="seconds")
 
 
+def failed_steps(steps):
+    """'4 Clutch sequence\n7 Pressure discharge': the steps that failed, as the NOK-by-step chart counts them."""
+    return "\n".join(f"{s['no']} {s['name']}" for s in steps if s.get("ok") is False)
+
+
 def record(run_id, result, reasons, steps, files_present, limits_version=""):
     """Insert or refresh a judged run. Never touches the QR code. steps: JSON-able, without charts."""
-    query("""INSERT INTO runs (run_id, bench, result, checked_at, reasons, steps, files_present, limits_version)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    query("""INSERT INTO runs (run_id, bench, result, checked_at, reasons, steps, files_present, limits_version, failed)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT(run_id) DO UPDATE SET result=excluded.result, checked_at=excluded.checked_at,
              reasons=excluded.reasons, steps=excluded.steps, files_present=excluded.files_present,
-             limits_version=excluded.limits_version""",
-          (run_id, bench_of(run_id), result, now(), "\n".join(reasons), json.dumps(steps), files_present, limits_version))
+             limits_version=excluded.limits_version, failed=excluded.failed""",
+          (run_id, bench_of(run_id), result, now(), "\n".join(reasons), json.dumps(steps), files_present, limits_version,
+           failed_steps(steps)))
 
 
 def set_qr(run_id, qr):
@@ -112,16 +121,27 @@ def set_override(run_id, result, by, reason):
           (result, by, reason, now() if result else "", run_id))
 
 
-def find(text="", result="", limit=None, bench=""):
-    """Runs whose run id, QR code or result contains text (optionally one result / one bench), newest first."""
+def _matching(text, result, bench):
+    """WHERE clause + args shared by find() and count()."""
     like = "%" + text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-    sql = (f"SELECT * FROM runs WHERE (run_id LIKE ?1 ESCAPE '\\' OR qr LIKE ?1 ESCAPE '\\' OR {EFFECTIVE} LIKE ?1 ESCAPE '\\')"
-           f" AND (?2 = '' OR {EFFECTIVE} = ?2) AND (?3 = '' OR bench = ?3) ORDER BY run_id DESC")
-    args = [like, result if result in RESULTS else "", bench]
+    where = (f"(?1 = '%%' OR run_id LIKE ?1 ESCAPE '\\' OR qr LIKE ?1 ESCAPE '\\' OR {EFFECTIVE} LIKE ?1 ESCAPE '\\')"
+             f" AND (?2 = '' OR {EFFECTIVE} = ?2) AND (?3 = '' OR bench = ?3)")
+    return where, [like, result if result in RESULTS else "", bench]
+
+
+def find(text="", result="", limit=None, bench="", offset=0):
+    """Runs whose run id, QR code or result contains text (optionally one result / one bench), newest first."""
+    where, args = _matching(text, result, bench)
+    sql = f"SELECT * FROM runs WHERE {where} ORDER BY run_id DESC"
     if limit:
-        sql += " LIMIT ?4"
-        args.append(int(limit))
+        sql += " LIMIT ?4 OFFSET ?5"
+        args += [int(limit), max(0, int(offset))]
     return query(sql, args)
+
+
+def count(text="", result="", bench=""):
+    where, args = _matching(text, result, bench)
+    return query(f"SELECT COUNT(*) AS n FROM runs WHERE {where}", args)[0]["n"]
 
 
 def get(run_id):
@@ -139,12 +159,19 @@ def counts_by_day(first_day, bench=""):
 
 
 def nok_steps(first_day, bench=""):
-    """Count of NOK per step name for runs on/after first_day. ponytail: scans JSON in Python; fine to ~100k runs."""
+    """Count of NOK per step name ('4 Clutch sequence') for runs on/after first_day (YYYYMMDD)."""
+    old = query("SELECT run_id, steps FROM runs WHERE failed IS NULL")          # runs stored before the column
+    if old:
+        con = _connect()
+        try:
+            with con:
+                con.executemany("UPDATE runs SET failed = ? WHERE run_id = ?",
+                                [(failed_steps(json.loads(r["steps"])), r["run_id"]) for r in old])
+        finally:
+            con.close()
     counts = {}
-    for r in query(f"SELECT steps FROM runs WHERE {EFFECTIVE} = 'NOK' AND run_id >= ? AND (? = '' OR bench = ?)",
+    for r in query(f"SELECT failed FROM runs WHERE {EFFECTIVE} = 'NOK' AND run_id >= ? AND (? = '' OR bench = ?)",
                    (first_day, bench, bench)):
-        for s in json.loads(r["steps"]):
-            if s.get("ok") is False:
-                key = f"{s['no']} {s['name']}"
-                counts[key] = counts.get(key, 0) + 1
+        for key in filter(None, r["failed"].split("\n")):
+            counts[key] = counts.get(key, 0) + 1
     return counts

@@ -446,3 +446,19 @@ def test_attempt_folder_name_is_replaced_by_the_kit_serial(tmp_path, monkeypatch
     app.live = live.Live(logs)
     app.live.scan()
     assert client.get(f"/api/runs/{run['run_id']}").get_json()["qr"] == kit.name
+
+
+def test_register_pages_and_chart_periods(tmp_path, monkeypatch):
+    client = two_benches(tmp_path, monkeypatch)
+    page = client.get("/api/runs?limit=5&offset=5").get_json()
+    assert page["total"] == 22 and len(page["runs"]) == 5 and page["offset"] == 5
+    first = client.get("/api/runs?limit=5").get_json()["runs"]
+    assert not {r["run_id"] for r in first} & {r["run_id"] for r in page["runs"]}
+    assert client.get("/api/runs?limit=5&bench=2&result=OK").get_json()["total"] < 11
+    for days, unit, buckets in ((14, "day", 14), (90, "week", (13, 14)), (365, "month", (12, 13))):
+        s = client.get(f"/api/summary?days={days}").get_json()
+        assert s["unit"] == unit and len(s["daily"]) in ([buckets] if isinstance(buckets, int) else buckets)
+    s = client.get("/api/summary?days=365").get_json()
+    assert sum(d["ok"] + d["nok"] for d in s["daily"]) == 22                  # Dec kits all inside 12 months
+    assert sum(r["count"] for r in s["nok_by_step"]) > 0
+    assert client.get("/api/summary?days=7").get_json()["days"] == 14          # unknown period: default

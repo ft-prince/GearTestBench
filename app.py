@@ -33,8 +33,8 @@ from report import CSS, section_html
 
 LOG_DIR = os.environ.get("LOG_DIR")
 SSE_HEARTBEAT_SECONDS = 15
-TREND_DAYS = 14
-PARETO_DAYS = 30
+TREND_DAYS = 14                     # default chart period
+PERIODS = {14: "day", 30: "day", 90: "week", 180: "month", 365: "month"}   # ?days= choices and their bar size
 MAX_LIST = 500
 RUN_ID = re.compile(r"[0-9]{8}_[0-9]{6}-[0-9]{1,6}")     # "<MMARTE timestamp>-<bench id>"
 MAX_STREAMS = 24        # live dashboards at once; waitress threads are sized above this
@@ -153,13 +153,14 @@ def api_summary():
     err = bench.error if bench else live.error
     latest = db.find(limit=1, bench=bench_id)
     about = {"bench": {"id": bench.id, "name": bench.name, "online": bench.is_online()}} if bench else {}
+    days = request.args.get("days", TREND_DAYS, type=int)
+    days = days if days in PERIODS else TREND_DAYS
     today = datetime.date.today()
-    first = today - datetime.timedelta(days=TREND_DAYS - 1)
+    first = today - datetime.timedelta(days=days - 1)
     by_day = db.counts_by_day(first.strftime("%Y%m%d"), bench_id)
     t = by_day.get(today.strftime("%Y%m%d"), {})
     ok, nok, inc = t.get("OK", 0), t.get("NOK", 0), t.get("INCOMPLETE", 0)
-    days = [first + datetime.timedelta(days=i) for i in range(TREND_DAYS)]
-    pareto = db.nok_steps((today - datetime.timedelta(days=PARETO_DAYS - 1)).strftime("%Y%m%d"), bench_id)
+    pareto = db.nok_steps(first.strftime("%Y%m%d"), bench_id)
     return jsonify({
         **about,
         "log_dir": str(bench.log_dir) if bench else "", "last_scan": bench.last_scan if bench else live.last_scan,
@@ -168,16 +169,38 @@ def api_summary():
                   "yield_pct": round(100 * ok / (ok + nok), 1) if ok + nok else None},
         "latest": run_detail(latest[0]["run_id"]) if latest else None,
         "nok_by_step": [{"step": name, "count": pareto.get(name, 0)} for name, *_ in STEPS],
-        "daily": [{"date": d.isoformat(), "ok": by_day.get(d.strftime("%Y%m%d"), {}).get("OK", 0),
-                   "nok": by_day.get(d.strftime("%Y%m%d"), {}).get("NOK", 0)} for d in days],
+        "days": days, "unit": PERIODS[days], "daily": trend(by_day, first, today, PERIODS[days]),
     })
+
+
+def bucket_start(day, unit):
+    if unit == "week":
+        return day - datetime.timedelta(days=day.weekday())
+    return day.replace(day=1) if unit == "month" else day
+
+
+def trend(by_day, first, today, unit):
+    """[{date, ok, nok}] per day / week (from Monday) / month, oldest first, empty buckets included."""
+    buckets, day = {}, first
+    while day <= today:
+        buckets.setdefault(bucket_start(day, unit).isoformat(), {"ok": 0, "nok": 0})
+        day += datetime.timedelta(days=1)
+    for key, counts in by_day.items():
+        start = bucket_start(datetime.datetime.strptime(key, "%Y%m%d").date(), unit).isoformat()
+        if start in buckets:
+            buckets[start]["ok"] += counts.get("OK", 0)
+            buckets[start]["nok"] += counts.get("NOK", 0)
+    return [{"date": d, **c} for d, c in buckets.items()]
 
 
 @app.get("/api/runs")
 def api_runs():
     limit = max(1, min(request.args.get("limit", MAX_LIST, type=int) or MAX_LIST, MAX_LIST))
-    rows = db.find(request.args.get("q", ""), request.args.get("result", ""), limit, bench_arg())
-    return jsonify({"runs": [(summary(r)) for r in rows]})
+    offset = max(0, request.args.get("offset", 0, type=int) or 0)
+    q, result, bench_id = request.args.get("q", ""), request.args.get("result", ""), bench_arg()
+    rows = db.find(q, result, limit, bench_id, offset)
+    return jsonify({"runs": [summary(r) for r in rows], "total": db.count(q, result, bench_id),
+                    "offset": offset, "limit": limit})
 
 
 @app.get("/api/benches")

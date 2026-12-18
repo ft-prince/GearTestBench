@@ -6,7 +6,10 @@ const POLL_INTERVAL_MS = 30000;
 const SEARCH_DEBOUNCE_MS = 250;
 const HIGHLIGHT_MS = 4000;
 const RECENT_LIMIT = 10;
-const REGISTER_LIMIT = 500;
+const REGISTER_PAGE = 50;     // register rows per page
+const PERIODS = [[14, "14 days"], [30, "30 days"], [90, "3 months"], [180, "6 months"], [365, "12 months"]];
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MAX_AXIS_LABELS = 8;
 const FILES_TOTAL_DEFAULT = 7;
 const TREND_TICKS = 4;
 const TOAST_MS = 6000;
@@ -23,7 +26,8 @@ const state = {
   view: null,            // { name, render(), refresh() }
   lastResults: new Map(), // run_id -> last seen result (for highlight)
   highlight: new Set(),
-  register: { q: "", result: "", bench: "" },
+  register: { q: "", result: "", bench: "", page: 0 },
+  trendDays: 14,          // chart period on the bench pages
   benches: [],            // [{ id, name }] from /api/benches, for the register filter
   role: "operator",       // operator | supervisor | admin (from /api/session)
   supervisorLogin: false, // server has a supervisor/admin password
@@ -261,7 +265,25 @@ function shortDate(iso) {
   return `${day}/${month}`;
 }
 
-function renderTrend(daily) {
+function periodLabel(days) {
+  return (PERIODS.find(([d]) => d === days) || PERIODS[0])[1];
+}
+
+function bucketLabel(iso, unit) {
+  if (unit !== "month") return shortDate(iso);
+  const [year, month] = iso.split("-");
+  return `${MONTHS[Number(month) - 1]} ${year.slice(2)}`;
+}
+
+function periodPicker(onPick) {
+  return el("div", { class: "filter-chips period-picker", role: "group", "aria-label": "Chart period" },
+    PERIODS.map(([days, label]) => el("button", {
+      type: "button", class: "chip-filter", "aria-pressed": String(state.trendDays === days), text: label,
+      onclick: () => { state.trendDays = days; onPick(); },
+    })));
+}
+
+function renderTrend(daily, unit = "day", days = 14) {
   const W = 640, H = 240, LEFT = 36, RIGHT = 8, TOP = 12, BOTTOM = 32;
   const plotW = W - LEFT - RIGHT, plotH = H - TOP - BOTTOM;
   const max = niceMax(Math.max(1, ...daily.map((d) => d.ok + d.nok)));
@@ -270,8 +292,9 @@ function renderTrend(daily) {
   const barW = Math.min(28, slot * 0.6);
   const totals = daily.reduce((a, d) => [a[0] + d.ok, a[1] + d.nok], [0, 0]);
   const chart = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "trend", role: "img",
-    "aria-label": `Last ${daily.length} days: ${totals[0]} OK, ${totals[1]} NOK` });
-  chart.append(svg("title", { text: "OK vs NOK tests per day" }));
+    "aria-label": `Last ${periodLabel(days)}: ${totals[0]} OK, ${totals[1]} NOK` });
+  chart.append(svg("title", { text: `OK vs NOK tests per ${unit}` }));
+  const every = Math.ceil(daily.length / MAX_AXIS_LABELS);
   for (let i = 0; i <= TREND_TICKS; i += 1) {
     const value = (max / TREND_TICKS) * i;
     chart.append(svg("line", { x1: LEFT, x2: W - RIGHT, y1: y(value), y2: y(value), class: "grid" }));
@@ -279,21 +302,23 @@ function renderTrend(daily) {
   }
   daily.forEach((day, i) => {
     const x = LEFT + slot * i + (slot - barW) / 2;
-    const group = svg("g", {}, [svg("title", { text: `${day.date}: ${day.ok} OK, ${day.nok} NOK` })]);
+    const name = unit === "week" ? `Week of ${day.date}` : unit === "month" ? bucketLabel(day.date, unit) : day.date;
+    const group = svg("g", {}, [svg("title", { text: `${name}: ${day.ok} OK, ${day.nok} NOK` })]);
     group.append(svg("rect", { x, y: y(day.ok), width: barW, height: plotH + TOP - y(day.ok), class: "bar-ok" }));
     group.append(svg("rect", { x, y: y(day.ok + day.nok), width: barW, height: y(day.ok) - y(day.ok + day.nok), class: "bar-nok" }));
     chart.append(group);
-    if ((daily.length - 1 - i) % 2 === 0) {
-      chart.append(svg("text", { x: x + barW / 2, y: H - 12, class: "lbl", "text-anchor": "middle", text: shortDate(day.date) }));
+    if ((daily.length - 1 - i) % every === 0) {
+      chart.append(svg("text", { x: x + barW / 2, y: H - 12, class: "lbl", "text-anchor": "middle", text: bucketLabel(day.date, unit) }));
     }
   });
   const legend = el("div", { class: "legend" }, [
     el("span", { class: "key key-ok", text: "OK" }), el("span", { class: "key key-nok", text: "NOK" }),
   ]);
-  return card("Last 14 days", el("div", {}, [chart, legend]));
+  const per = unit === "day" ? "" : ` · per ${unit}`;
+  return card(`Last ${periodLabel(days)}${per}`, el("div", {}, [chart, legend]));
 }
 
-function renderPareto(rows) {
+function renderPareto(rows, days = 14) {
   const max = Math.max(1, ...rows.map((r) => r.count));
   const items = rows.map((r) => el("li", { class: "pareto-row" }, [
     el("span", { class: "pareto-label", text: r.step }),
@@ -302,7 +327,7 @@ function renderPareto(rows) {
     })),
     el("span", { class: "pareto-count", text: r.count }),
   ]));
-  return card("NOK by step", el("ol", { class: "pareto" }, items));
+  return card(`NOK by step · last ${periodLabel(days)}`, el("ol", { class: "pareto" }, items));
 }
 
 function filesCell(run) {
@@ -374,7 +399,8 @@ function dashboardView(benchId) {
     let summary, list;
     try {
       [summary, list] = await Promise.all([
-        api(`/api/summary?${benchQuery(benchId)}`), api(`/api/runs?limit=${RECENT_LIMIT}&${benchQuery(benchId)}`)]);
+        api(`/api/summary?days=${state.trendDays}&${benchQuery(benchId)}`),
+        api(`/api/runs?limit=${RECENT_LIMIT}&${benchQuery(benchId)}`)]);
     } catch (err) {
       if (err.status === 404) return benchMissing();
       throw err;
@@ -382,12 +408,14 @@ function dashboardView(benchId) {
     if (summary.latest) noteResult(summary.latest.run_id, summary.latest.result);
     list.runs.forEach((r) => noteResult(r.run_id, r.result));
     updateScanMeta(summary);
-    state.register.bench = benchId;   // "Open test register" lands on this bench
+    state.register = { ...state.register, bench: benchId, page: 0 };   // "Open test register" lands on this bench
     setView(
       benchTitle(summary, benchId),
       renderKpis(summary.today),
       renderHero(summary.latest),
-      el("div", { class: "grid-2" }, [renderTrend(summary.daily || []), renderPareto(summary.nok_by_step || [])]),
+      periodPicker(() => guarded(refresh)),
+      el("div", { class: "grid-2" }, [renderTrend(summary.daily || [], summary.unit, summary.days),
+        renderPareto(summary.nok_by_step || [], summary.days)]),
       card("Recent tests", el("div", {}, [
         runsTable(list.runs, false),
         el("p", { class: "card-foot" }, el("a", { href: "#/runs" }, ["Open test register ", icon("right")])),
@@ -471,7 +499,7 @@ function registerView() {
   });
   const chips = el("div", { class: "filter-chips", role: "group", "aria-label": "Filter by result" });
   const benchPick = el("select", { class: "bench-pick", "aria-label": "Filter by bench" });
-  benchPick.addEventListener("change", () => { reg.bench = benchPick.value; syncControls(); guarded(refresh); });
+  benchPick.addEventListener("change", () => { reg.bench = benchPick.value; reg.page = 0; syncControls(); guarded(refresh); });
   let timer = null;
 
   function syncBenches() {
@@ -486,7 +514,7 @@ function registerView() {
     exportLink.href = `/export.csv?${params}`;
     chips.replaceChildren(...FILTERS.map(([value, label]) => el("button", {
       type: "button", class: "chip-filter", "aria-pressed": String(reg.result === value), text: label,
-      onclick: () => { reg.result = value; syncControls(); guarded(refresh); },
+      onclick: () => { reg.result = value; reg.page = 0; syncControls(); guarded(refresh); },
     })));
   }
 
@@ -495,18 +523,38 @@ function registerView() {
       state.benches = (await api("/api/benches")).benches.map(({ id, name }) => ({ id, name }));
       syncBenches();
     }
-    const params = new URLSearchParams({ q: reg.q, result: reg.result, bench: reg.bench, limit: REGISTER_LIMIT });
+    const params = new URLSearchParams({ q: reg.q, result: reg.result, bench: reg.bench,
+      limit: REGISTER_PAGE, offset: reg.page * REGISTER_PAGE });
     const list = await api(`/api/runs?${params}`);
+    const pages = Math.max(1, Math.ceil(list.total / REGISTER_PAGE));
+    if (reg.page >= pages) {            // filter shrank the list: jump to its last page
+      reg.page = pages - 1;
+      return refresh();
+    }
     list.runs.forEach((r) => noteResult(r.run_id, r.result));
-    results.replaceChildren(
-      el("p", { class: "muted count", text: `${list.runs.length} test${list.runs.length === 1 ? "" : "s"}` }),
-      runsTable(list.runs, true),
-    );
+    results.replaceChildren(pager(list, pages), runsTable(list.runs, true), pager(list, pages));
+  }
+
+  function pager(list, pages) {
+    const from = list.total ? list.offset + 1 : 0;
+    const to = list.offset + list.runs.length;
+    const go = (page) => { reg.page = Math.min(Math.max(0, page), pages - 1); guarded(refresh); };
+    const nav = (label, page, disabled) => el("button", {
+      type: "button", class: "btn btn-secondary btn-small", text: label, disabled: disabled || null, onclick: () => go(page),
+    });
+    return el("div", { class: "pager" }, [
+      el("span", { class: "muted count", text: `${from.toLocaleString()}–${to.toLocaleString()} of ${list.total.toLocaleString()} tests` }),
+      el("span", { class: "pager-nav" }, [
+        nav("« First", 0, reg.page === 0), nav("‹ Prev", reg.page - 1, reg.page === 0),
+        el("span", { class: "muted", text: `Page ${reg.page + 1} of ${pages.toLocaleString()}` }),
+        nav("Next ›", reg.page + 1, reg.page >= pages - 1), nav("Last »", pages - 1, reg.page >= pages - 1),
+      ]),
+    ]);
   }
 
   search.addEventListener("input", () => {
     clearTimeout(timer);
-    timer = setTimeout(() => { reg.q = search.value.trim(); syncControls(); guarded(refresh); }, SEARCH_DEBOUNCE_MS);
+    timer = setTimeout(() => { reg.q = search.value.trim(); reg.page = 0; syncControls(); guarded(refresh); }, SEARCH_DEBOUNCE_MS);
   });
   syncBenches();
   syncControls();
