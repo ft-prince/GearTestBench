@@ -40,7 +40,8 @@ python -m venv .venv && .venv/bin/pip install -r requirements.txt      # Windows
 
 One server watches every bench laptop. Each laptop runs MMARTE and writes the same log format to its own folder.
 
-- **Admin → Benches**: one row per laptop, with a name and the folder its MMARTE saves to. Usually the folder is shared read-only on that laptop as `\\LAPTOP-NAME\MMARTE logs`. A laptop that is off can still be added; it shows as *Offline*.
+- **Admin → Benches**: one row per laptop, with a name and the folder its MMARTE saves to. At Marelli MMARTE writes to `D:\Gear Box Test Bench\Target` on each laptop (`<serial>/AA/*.xls`), so the folder is `\\LAPTOP-NAME\D$\Gear Box Test Bench\Target`; the first start creates 8 benches with that path and `LAPTOP-1…8` to rename. A laptop that is off can still be added; it shows as *Offline*.
+- **Hundreds of kit folders per laptop**: each poll lists the folder once and re-reads only kit folders changed in the last 2 days; older kits are imported/re-checked in 3-second slices per poll, so live results never wait behind the import. A re-test into an old kit folder shows within ~10 minutes.
 - **Home page = the wall** for the 60" screen. Each bench is a tile that turns green (OK), red (NOK), amber (Testing…) or grey (Offline). It also shows the kit serial and the time. *Full screen* hides the browser frame.
 - **Click a tile**:
   - anyone sees that bench's dashboard (counts, trend, NOK by step, recent tests) and the register filtered to it.

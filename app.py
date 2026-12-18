@@ -2,7 +2,7 @@
 
 Usage:  LOG_DIR="D:\\Gear Box Test Bench\\SOP_Recordings" python app.py
         then open http://127.0.0.1:8000
-Env:    LOG_DIR (first-run folder of bench 1; admins add the benches and their folders in the app), DB_PATH (default bench.db),
+Env:    LOG_DIR (one bench watching this folder until benches are saved in Admin; unset: 8 default benches), DB_PATH (default bench.db),
         ADMIN_PASSWORD (required for admin from other PCs; unset = admin only on this PC), SECRET_KEY,
         SUPERVISOR_PASSWORD (supervisor login: result overrides; viewing is open to everyone),
         HOST (default 127.0.0.1; 0.0.0.0 to serve the shop-floor LAN), PORT (default 8000)
@@ -31,7 +31,7 @@ from bench_check import STEPS, group_runs
 from live import Live
 from report import CSS, section_html
 
-LOG_DIR = os.environ.get("LOG_DIR", "sample_logs")
+LOG_DIR = os.environ.get("LOG_DIR")
 SSE_HEARTBEAT_SECONDS = 15
 TREND_DAYS = 14
 PARETO_DAYS = 30

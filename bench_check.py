@@ -196,13 +196,12 @@ def kit_serial(path, root):
     return parent.name if parent.resolve() != Path(root).resolve() else ""
 
 
-def group_runs(folder, pattern="*.xls"):
+def group_runs(folder, pattern="*.xls", depths=("", "*/", "*/*/")):
     """{run_id: {prefix: path}} for logs in folder, <serial>/ or <serial>/AA/ (MMARTE layout). Not deeper, so
-    pointing it at a drive root stays cheap.
-    ponytail: globs every kit folder each poll; if the share grows to many thousands of kits, scan only recent ones."""
+    pointing it at a drive root stays cheap. The live watcher passes one kit folder at a time (depths "" and "*/")."""
     runs = {}
     root = Path(folder)
-    paths = [p for depth in ("", "*/", "*/*/") for p in root.glob(depth + pattern)]
+    paths = [p for depth in depths for p in root.glob(depth + pattern)]
     for path in sorted(paths):
         m = RUN_ID.search(path.name)
         if not m:

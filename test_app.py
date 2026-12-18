@@ -405,3 +405,29 @@ def test_runs_from_the_single_bench_version_move_to_bench_1(tmp_path, monkeypatc
     assert row["qr"] == "GB-7" and row["bench"] == "1"
     db._ready.discard(db.DB_PATH)
     assert len(db.find()) == 1                                  # migration runs once, not again
+
+
+def test_big_share_reads_new_kits_every_poll_and_old_kits_in_slices(tmp_path, monkeypatch):
+    logs, client = dec_setup(tmp_path, monkeypatch)
+    kits = sorted(p for p in logs.iterdir() if p.is_dir())
+    old = time.time() - 10 * 24 * HOUR
+    for kit in kits[2:]:                                   # 9 kits tested 10 days ago, 2 today
+        os.utime(kit, (old, old))
+    bench = app.live.benches["1"]
+    count = lambda: len(client.get("/api/runs").get_json()["runs"])
+    bench.scan(budget=0)                                   # the 2 new kits + one slice (1 old kit)
+    assert count() == 3 and bench.runs_in_folder == 11
+    bench.scan(budget=0)
+    assert count() == 4
+    bench.scan()                                           # rest of the sweep
+    assert count() == 11
+    first = client.get("/api/runs").get_json()["runs"][-1]["run_id"]
+    assert client.get(f"/api/runs/{first}").get_json()["steps"][0]["charts_svg"]   # detail found without a glob
+
+
+def test_first_start_without_log_dir_has_8_default_benches(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "bench.db"))
+    benches = settings.load()["benches"]
+    assert [b["name"] for b in benches] == [f"Bench {n}" for n in range(1, 9)]
+    assert benches[2]["log_dir"] == r"\\LAPTOP-3\D$\Gear Box Test Bench\Target"
+    assert settings.load("logs")["benches"] == [{"id": "1", "name": "Bench 1", "log_dir": "logs"}]

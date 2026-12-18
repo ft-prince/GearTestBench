@@ -3,11 +3,15 @@ file is written, stores the run in the DB and publishes an event for the dashboa
 
 One thread per bench, so a laptop that is switched off (its share hangs for ~20 s) never delays the others.
 ponytail: polls each folder every poll_seconds (admin setting) instead of OS file events, because MMARTE writes to
-network shares where file-system notifications are unreliable. One folder scan is a single glob.
+network shares where file-system notifications are unreliable.
+A bench folder can hold hundreds of kit folders (<serial>/AA/), so each poll lists the folder once and re-reads only
+kit folders changed in the last RECENT_SECONDS; older kits (history import at first start, re-tests) are swept in
+slices of BACKFILL_SECONDS per poll, so live results never wait behind the import.
 """
 import collections
 import functools
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -30,6 +34,18 @@ KNOWN_PREFIXES = {prefix for _, prefix, _, _ in STEPS}
 READ_RETRIES = 3        # polls to retry a file that fails to read before judging it NOK
 OFFLINE_AFTER_SECONDS = 30   # a bench whose folder was not reached for this long shows as offline
 OFFLINE_AFTER_POLLS = 5
+RECENT_SECONDS = 2 * 86400   # kit folders created/changed within this are re-read every poll
+BACKFILL_SECONDS = 3         # per poll, at most this long on older kit folders
+SWEEP_EVERY_SECONDS = 600    # after a full sweep of older kits, wait this long before the next
+KIT_DEPTHS = ("", "*/")      # <serial>/file or <serial>/AA/file
+
+
+def kit_folders(root):
+    """[(mtime, folder)] of root's subfolders, newest first. One directory listing (on Windows the mtimes come with it).
+    ponytail: a folder's mtime changes when AA/ is created in it, not when files land in AA/, so a re-test into an
+    old kit folder is picked up by the sweep (within SWEEP_EVERY_SECONDS + sweep time), not on the next poll."""
+    with os.scandir(root) as entries:
+        return sorted(((e.stat().st_mtime, Path(e.path)) for e in entries if e.is_dir()), reverse=True)
 
 
 def is_readable(path):
@@ -94,6 +110,9 @@ class Bench:
         self._wake = threading.Event()
         self._retries = {}                                # run key -> failed read attempts
         self._seen = {}                                   # run key -> (key, final) last stored
+        self._files = {}                                  # timestamp -> {prefix: path}, so detail views skip a glob
+        self._backlog = None                              # iterator over older kit folders still to sweep
+        self._next_sweep = 0.0
 
     def key(self, timestamp):
         return db.run_key(self.id, timestamp)
@@ -104,7 +123,9 @@ class Bench:
         return self.error is None and self.last_ok is not None and (now or time.time()) - self.last_ok < stale_after
 
     def run_files(self, timestamp):
-        files = group_runs(self.log_dir, f"*_{timestamp}.xls").get(timestamp) or {}
+        files = self._files.get(timestamp)
+        if files is None:                                 # not seen by a scan yet: search the whole folder once
+            files = group_runs(self.log_dir, f"*_{timestamp}.xls").get(timestamp) or {}
         return {k: v for k, v in files.items() if k in KNOWN_PREFIXES}
 
     def detail(self, timestamp):
@@ -122,31 +143,34 @@ class Bench:
         except OSError:          # file moved/deleted between glob and stat, or share gone
             return None
 
-    def update(self, timestamp, files, now):
+    def update(self, timestamp, files, now, quiet=False):
+        """Judge one run if its files changed. True when it was (re)stored."""
         hub, run_id = self.hub, self.key(timestamp)
         key = file_key(files, now, hub.settle_seconds)
         if not key:
             return                                        # first file still being written
         final = is_final(files, key, now, hub.missing_after_seconds)
         if self._seen.get(run_id) == (key, final):
-            return
+            return False
         if run_id not in self._seen and final:            # judged before a restart: trust the DB, skip re-reading
             row = db.get(run_id)
             if (row and row["result"] in ("OK", "NOK") and row["files_present"] == len(key)
                     and row["limits_version"] == hub.limits_version):
                 self._seen[run_id] = (key, final)
-                return
+                return False
         d = build_detail(timestamp, key, final, hub.limits)
         if has_read_error(d) and self._retries.get(run_id, 0) < READ_RETRIES:
             self._retries[run_id] = self._retries.get(run_id, 0) + 1
             build_detail.cache_clear()                    # don't keep a transient read failure
-            return
+            return False
         self._retries.pop(run_id, None)
         db.record(run_id, d["result"], d["reasons"], without_charts(d["steps"]), d["files_present"], hub.limits_version)
         self.fill_serial(run_id, files)
         self._seen[run_id] = (key, final)
         log.info("%s run %s: %s (%d/%d files)", self.name, timestamp, d["result"], d["files_present"], len(STEPS))
-        hub.publish({"run_id": run_id, "bench": self.id, "result": d["result"]})
+        if not quiet:
+            hub.publish({"run_id": run_id, "bench": self.id, "result": d["result"]})
+        return True
 
     def fill_serial(self, run_id, files):
         """Kit serial from the MMARTE folder name (<serial>/AA/) becomes the QR code, unless one was entered."""
@@ -157,29 +181,61 @@ class Bench:
             except ValueError:
                 log.warning("run %s: folder name %r is not a usable serial", run_id, serial)
 
-    def scan(self):
+    def judge(self, runs, now, quiet=False):
+        """Update every run in {timestamp: files}; one bad run never stops the others. True if any was stored."""
+        stored = False
+        for timestamp, files in sorted(runs.items(), reverse=True):   # newest first
+            if self.stopped:
+                break
+            files = {k: v for k, v in files.items() if k in KNOWN_PREFIXES}
+            if not files:
+                continue
+            self._files[timestamp] = files
+            try:
+                stored = self.update(timestamp, files, now, quiet) or stored
+                self.last_ok = time.time()
+            except OSError as exc:                        # file moved/locked mid-scan: retry next poll
+                log.warning("%s run %s: %s", self.name, timestamp, exc)
+            except Exception:                             # one bad run must not starve the others
+                log.exception("%s run %s failed", self.name, timestamp)
+        return stored
+
+    def sweep(self, folders, now, budget):
+        """Older kit folders, newest first, for at most `budget` seconds (None: all). Resumes where it stopped."""
+        if self._backlog is None:
+            if now < self._next_sweep:
+                return
+            cutoff = now - RECENT_SECONDS
+            self._backlog = iter([f for mtime, f in folders if mtime < cutoff])
+        deadline = None if budget is None else time.time() + budget
+        stored = False
+        for folder in self._backlog:
+            stored = self.judge(group_runs(folder, depths=KIT_DEPTHS), now, quiet=True) or stored
+            if self.stopped or (deadline is not None and time.time() > deadline):
+                break
+        else:
+            self._backlog, self._next_sweep = None, now + SWEEP_EVERY_SECONDS
+        if stored:                                        # one refresh for the whole slice, not one per old run
+            self.hub.publish({"run_id": "", "bench": self.id, "result": "", "type": "bench"})
+
+    def scan(self, budget=None):
+        """One poll. budget: seconds to spend on older kits (None = all of them, used by tests and 'Scan now')."""
         was_online = self.is_online()
         if not self.log_dir.is_dir():
             self.error = f"{self.name}: log folder not reachable: {self.log_dir}. Is the laptop on and the folder shared?"
         else:
             self.error = None
             now = time.time()
-            runs = group_runs(self.log_dir)
-            self.last_ok = time.time()                    # folder reached; judging many runs can take a while
-            self.runs_in_folder = len(runs)
-            for timestamp, files in sorted(runs.items(), reverse=True):   # newest first
-                if self.stopped:
-                    return
-                files = {k: v for k, v in files.items() if k in KNOWN_PREFIXES}
-                if not files:
-                    continue
-                try:
-                    self.update(timestamp, files, now)
-                    self.last_ok = time.time()
-                except OSError as exc:                    # file moved/locked mid-scan: retry next poll
-                    log.warning("%s run %s: %s", self.name, timestamp, exc)
-                except Exception:                         # one bad run must not starve the others
-                    log.exception("%s run %s failed", self.name, timestamp)
+            folders = kit_folders(self.log_dir)
+            self.last_ok = time.time()
+            loose = group_runs(self.log_dir, depths=("",))              # logs saved straight into the folder
+            self.runs_in_folder = len(folders) + len(loose)
+            self.judge(loose, now)
+            for mtime, folder in folders:
+                if mtime < now - RECENT_SECONDS or self.stopped:
+                    break
+                self.judge(group_runs(folder, depths=KIT_DEPTHS), now)
+            self.sweep(folders, now, budget)
             self.last_ok = time.time()
         self.last_scan = db.now()
         if self.is_online() != was_online:                # wall shows connected / offline
@@ -188,7 +244,7 @@ class Bench:
     def loop(self):
         while not self.stopped:
             try:
-                self.scan()
+                self.scan(BACKFILL_SECONDS)
             except Exception:                             # never let the watcher die silently
                 log.exception("%s: scan failed", self.name)
                 self.error = f"{self.name}: folder scan failed - see server log"
@@ -244,7 +300,7 @@ class Live:
         return max((b.last_scan for b in self.benches.values() if b.last_scan), default=None)
 
     def scan(self):
-        """Scan every bench once, in this thread (tests, and the first pass)."""
+        """Scan every bench fully, in this thread (tests)."""
         for b in list(self.benches.values()):
             b.scan()
 

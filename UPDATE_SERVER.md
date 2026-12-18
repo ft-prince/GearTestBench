@@ -14,6 +14,9 @@ C:\Renata\GearTestBench\nssm.exe restart GearTestBench
 
 Open http://127.0.0.1:8000/ to check it. Your benches, passwords and test history are kept (`bench.db` and `bench_config.bat` are not touched by `git pull`).
 
+If the Command Prompt says `'git' is not recognized`, run `git pull` in the VS Code terminal (PowerShell) in
+`C:\Renata\GearTestBench` instead, then the `nssm.exe restart` line above.
+
 If `git pull` says *dubious ownership*, run this once, then `git pull` again:
 
 ```bat
@@ -41,15 +44,24 @@ The service runs as SYSTEM by default, and SYSTEM cannot open other PCs' shares.
 2. **Log On** tab → *This account* → `DOMAIN\username` of a Windows account that can open the shares → type its password twice → OK.
 3. Right-click the service → **Restart**.
 
-## 4. Check a laptop's share and add it
+## 4. Set each laptop's name in Admin
 
-Test from the server first (use the real laptop name or IP and share name):
+The first start of this version (with no benches saved yet) creates **Bench 1 … Bench 8**, each watching
+`\\LAPTOP-n\D$\Gear Box Test Bench\Target`. In **Admin → Benches** replace `LAPTOP-1` … `LAPTOP-8` with the real
+laptop names (e.g. the one `ping` finds), then **Save**. Remove rows you don't need.
+
+The first time a laptop connects, its older tests are imported in the background a few at a time; new tests
+show on the wall straight away.
+
+## 5. Check a laptop's folder before adding it
+
+Test from the server first (use the real laptop name):
 
 ```bat
-dir "\\LAPTOP-NAME\MMARTE logs"
+dir "\\LAPTOP-NAME\D$\Gear Box Test Bench\Target"
 ```
 
-If it lists folders, open **Admin → Benches → Add bench**, paste `\\LAPTOP-NAME\MMARTE logs` into the folder box and **Save**. The row shows *Connected · N tests* or *Offline · reason* right away.
+If it lists the kit-serial folders, that path goes in the bench's folder box in **Admin → Benches**. After **Save** the row shows *Connected · N kits in folder* or *Offline · reason*.
 Use the `\\...` path, not a mapped drive letter (`Z:`): the service cannot see mapped drives.
 
 ## Service commands

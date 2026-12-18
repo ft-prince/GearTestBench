@@ -50,12 +50,23 @@ class SettingsError(ValueError):
         self.field = field
 
 
-def load(default_log_dir):
+# First start without LOG_DIR: 8 bench laptops, MMARTE's folder on each; the admin renames LAPTOP-n to the real names.
+DEFAULT_BENCH_COUNT = 8
+DEFAULT_BENCH_DIR = r"\\LAPTOP-{n}\D$\Gear Box Test Bench\Target"
+
+
+def default_benches():
+    return [{"id": str(n), "name": f"Bench {n}", "log_dir": DEFAULT_BENCH_DIR.format(n=n)}
+            for n in range(1, DEFAULT_BENCH_COUNT + 1)]
+
+
+def load(log_dir=None):
     """{'benches': [{'id', 'name', 'log_dir'}], 'values': {key: number}} — saved values over defaults.
-    A folder saved by the single-bench version becomes bench 1."""
+    Until benches are saved in Admin: LOG_DIR (if set) is the one bench, else the 8 default benches."""
     saved = {r["key"]: json.loads(r["value"]) for r in db.query("SELECT key, value FROM settings")}
     values = {k: saved.get(k, DEFAULTS[k]) for k, *_ in FIELDS}
-    benches = saved.get("benches") or [{"id": "1", "name": "Bench 1", "log_dir": saved.get("log_dir", default_log_dir)}]
+    benches = saved.get("benches") or (
+        [{"id": "1", "name": "Bench 1", "log_dir": log_dir}] if log_dir else default_benches())
     return {"benches": benches, "values": values}
 
 
