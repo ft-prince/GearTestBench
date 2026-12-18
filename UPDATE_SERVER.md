@@ -139,6 +139,21 @@ show on the wall straight away.
 The app prints its messages in the window where `start_bench.bat` runs; scroll up there.
 (Only the old Windows service wrote `logs\server.log`.)
 
+## 9. How many tests are saved in the database
+
+Every test is judged once and saved in `C:\Renata\GearTestBench\bench.db`; the pages read from there.
+Tests saved per bench (bench number, count):
+
+```bat
+cd /d C:\Renata\GearTestBench && .venv\Scripts\python.exe -c "import sqlite3; c=sqlite3.connect('bench.db'); print(c.execute('select bench, count(*) from runs group by bench').fetchall())"
+```
+
+Back up the database (copy it while the app runs is fine for a spare copy):
+
+```bat
+copy C:\Renata\GearTestBench\bench.db C:\Renata\bench_backup.db
+```
+
 ---
 
 *New commands are added to this file. Get them with `git pull`, or open this page on GitHub.*
