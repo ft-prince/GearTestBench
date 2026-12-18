@@ -5,6 +5,34 @@ Paste into **Command Prompt** (Start → type `cmd`) and press Enter.
 
 The commands use Bench 1's laptop `INGUR01LMCVBX`. For another laptop, replace `INGUR01LMCVBX` with its name.
 
+## 0. The bench laptops
+
+Copy each path into its bench's folder box in **Admin → Benches**, then **Save**.
+(Bench numbers here follow the order the names were sent; rename them in Admin to match the real benches.)
+
+| Bench | Folder |
+|---|---|
+| Bench 1 | `\\INGUR01LMCVBX\D$\Gear Box Test Bench\Target` |
+| Bench 2 | `\\INGUR01LM8Z3R\D$\Gear Box Test Bench\Target` |
+| Bench 3 | `\\INGUR01LM3RDR\D$\Gear Box Test Bench\Target` |
+| Bench 4 | `\\INGUR01LM8Z3V\D$\Gear Box Test Bench\Target` |
+| Bench 5 | `\\INGUR01LM3RDN\D$\Gear Box Test Bench\Target` |
+| Bench 6 | `\\INGUR01LM8Z3W\D$\Gear Box Test Bench\Target` |
+| Bench 7 | `\\INGUR01LM3RDL\D$\Gear Box Test Bench\Target` |
+| Bench 8 | `\\INGUR01LM3RDK\D$\Gear Box Test Bench\Target` |
+
+Check all 8 at once (each name, then its number of kit folders; `0` with an error = not reachable):
+
+```bat
+for %p in (INGUR01LMCVBX INGUR01LM8Z3R INGUR01LM3RDR INGUR01LM8Z3V INGUR01LM3RDN INGUR01LM8Z3W INGUR01LM3RDL INGUR01LM3RDK) do @(echo. & echo %p & dir "\\%p\D$\Gear Box Test Bench\Target" /ad /b | find /c /v "")
+```
+
+Save the share login once per laptop (type the share user instead of `DOMAIN\username`; the password is asked and not shown):
+
+```bat
+for %p in (INGUR01LMCVBX INGUR01LM8Z3R INGUR01LM3RDR INGUR01LM8Z3V INGUR01LM3RDN INGUR01LM8Z3W INGUR01LM3RDL INGUR01LM3RDK) do cmdkey /add:%p /user:DOMAIN\username /pass
+```
+
 ## 1. Get the latest version and restart
 
 1. In the window where the app runs, press **Ctrl+C** (answer `Y` if asked) to stop it.
