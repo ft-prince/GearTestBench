@@ -245,7 +245,7 @@ function adminView() {
     ui.dirs.replaceChildren(...(b.dirs.length ? b.dirs.map((d) => el("li", {}, el("button", {
       type: "button", class: "dir", onclick: act(() => browseTo(d.path)),
     }, [icon("folder"), d.name]))) : [el("li", { class: "muted dir-empty", text: "No sub-folders" })]));
-    ui.found.textContent = b.path ? `${plural(b.log_files, "MMARTE log file")} · ${plural(b.runs, "test")} found here` : "Choose a drive";
+    ui.found.textContent = b.path ? (b.runs ? `${plural(b.runs, "test")} here · ` : "") + `${plural(b.kits || 0, "folder")} inside` : "Choose a drive";
     if (document.activeElement !== ui.pathInput) ui.pathInput.value = b.path;
     ui.useBtn.disabled = !b.path;
   }

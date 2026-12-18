@@ -379,14 +379,15 @@ def admin_browse():
         folder = folder.resolve()
         if not folder.is_dir():
             raise NotADirectoryError
-        dirs = sorted((d for d in folder.iterdir() if d.is_dir() and not d.name.startswith(".")),
-                      key=lambda d: d.name.lower())[:MAX_BROWSE_DIRS]
-        runs = group_runs(folder)
+        all_dirs = sorted((d for d in folder.iterdir() if d.is_dir() and not d.name.startswith(".")),
+                          key=lambda d: d.name.lower())
+        dirs = all_dirs[:MAX_BROWSE_DIRS]
+        runs = group_runs(folder, depths=("",))   # ponytail: only this folder; kit folders are counted, not opened
     except OSError:                      # missing, not a folder, or no permission
         return error(f"Not a folder (or no access): {raw}", 400)
     return jsonify({"path": str(folder), "parent": str(folder.parent) if folder.parent != folder else "",
                     "dirs": [{"name": d.name, "path": str(d)} for d in dirs],
-                    "log_files": sum(len(f) for f in runs.values()), "runs": len(runs)})
+                    "log_files": sum(len(f) for f in runs.values()), "runs": len(runs), "kits": len(all_dirs)})
 
 
 @app.post("/api/admin/scan")

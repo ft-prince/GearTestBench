@@ -423,6 +423,8 @@ def test_big_share_reads_new_kits_every_poll_and_old_kits_in_slices(tmp_path, mo
     assert count() == 11
     first = client.get("/api/runs").get_json()["runs"][-1]["run_id"]
     assert client.get(f"/api/runs/{first}").get_json()["steps"][0]["charts_svg"]   # detail found without a glob
+    app.live = live.Live(logs)                             # after a restart: found through the kit serial
+    assert client.get(f"/api/runs/{first}").get_json()["steps"][0]["charts_svg"]
 
 
 def test_first_start_without_log_dir_has_8_default_benches(tmp_path, monkeypatch):
@@ -431,3 +433,16 @@ def test_first_start_without_log_dir_has_8_default_benches(tmp_path, monkeypatch
     assert [b["name"] for b in benches] == [f"Bench {n}" for n in range(1, 9)]
     assert benches[2]["log_dir"] == r"\\LAPTOP-3\D$\Gear Box Test Bench\Target"
     assert settings.load("logs")["benches"] == [{"id": "1", "name": "Bench 1", "log_dir": "logs"}]
+
+
+def test_attempt_folder_name_is_replaced_by_the_kit_serial(tmp_path, monkeypatch):
+    logs, client = dec_setup(tmp_path, monkeypatch)
+    kit = sorted(p for p in logs.iterdir() if p.is_dir())[0]
+    (kit / "AA").rename(kit / "AC")
+    app.live.scan()
+    run = next(r for r in client.get("/api/runs").get_json()["runs"] if r["qr"] in (kit.name, "AC"))
+    assert run["qr"] == kit.name
+    db.query("UPDATE runs SET qr = 'AC' WHERE run_id = ?", (run["run_id"],))      # stored by the old version
+    app.live = live.Live(logs)
+    app.live.scan()
+    assert client.get(f"/api/runs/{run['run_id']}").get_json()["qr"] == kit.name

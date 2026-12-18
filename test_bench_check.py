@@ -58,6 +58,8 @@ def test_kit_serial_is_the_folder_above_AA(tmp_path):
     f = tmp_path / "94G3370DEM2ASY0069587" / "AA" / "Clutch Sequence_20261203_202446.xls"
     assert kit_serial(f, tmp_path) == "94G3370DEM2ASY0069587"
     assert kit_serial(tmp_path / "Clutch Sequence_20261203_202446.xls", tmp_path) == ""   # flat folder: no serial
+    retest = tmp_path / "94G3370DEM2ASY0069587" / "AC" / "Clutch Sequence_20261218_063708.xls"
+    assert kit_serial(retest, tmp_path) == "94G3370DEM2ASY0069587"                       # 3rd attempt folder
 
 
 SAMPLES = Path(__file__).parent / "samples_dec2026"

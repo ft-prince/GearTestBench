@@ -189,11 +189,13 @@ def file_name(prefix, run_id):
 
 
 def kit_serial(path, root):
-    """MMARTE saves each kit as <root>/<serial>/AA/<file>; flat folders have no serial ('')."""
-    parent = Path(path).parent
-    if parent.name.upper() == "AA":
-        parent = parent.parent
-    return parent.name if parent.resolve() != Path(root).resolve() else ""
+    """MMARTE saves each kit as <root>/<serial>/<attempt>/<file> (attempt AA, AB, AC...) or <root>/<serial>/<file>:
+    the serial is the folder right under root. Files straight in root have no serial ('')."""
+    try:
+        parts = Path(path).relative_to(root).parts
+    except ValueError:
+        parts = Path(path).resolve().relative_to(Path(root).resolve()).parts
+    return parts[0] if len(parts) >= 2 else ""
 
 
 def group_runs(folder, pattern="*.xls", depths=("", "*/", "*/*/")):

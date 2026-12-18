@@ -123,9 +123,16 @@ class Bench:
         return self.error is None and self.last_ok is not None and (now or time.time()) - self.last_ok < stale_after
 
     def run_files(self, timestamp):
+        """Files of one run: from the last scan, else from its kit folder (the serial is stored as the QR code).
+        Never globs the whole share: with thousands of kits over the network that takes minutes per request."""
         files = self._files.get(timestamp)
-        if files is None:                                 # not seen by a scan yet: search the whole folder once
-            files = group_runs(self.log_dir, f"*_{timestamp}.xls").get(timestamp) or {}
+        if files is None:
+            row = db.get(self.key(timestamp))
+            serial = row["qr"] if row else ""
+            kit = self.log_dir / serial if serial and Path(serial).name == serial else None
+            pattern = f"*_{timestamp}.xls"
+            files = (group_runs(kit, pattern, KIT_DEPTHS) if kit else group_runs(self.log_dir, pattern, ("",)))
+            files = files.get(timestamp) or {}
         return {k: v for k, v in files.items() if k in KNOWN_PREFIXES}
 
     def detail(self, timestamp):
@@ -157,6 +164,7 @@ class Bench:
             if (row and row["result"] in ("OK", "NOK") and row["files_present"] == len(key)
                     and row["limits_version"] == hub.limits_version):
                 self._seen[run_id] = (key, final)
+                self.fill_serial(run_id, files)           # fixes serials stored by older versions
                 return False
         d = build_detail(timestamp, key, final, hub.limits)
         if has_read_error(d) and self._retries.get(run_id, 0) < READ_RETRIES:
@@ -174,8 +182,9 @@ class Bench:
 
     def fill_serial(self, run_id, files):
         """Kit serial from the MMARTE folder name (<serial>/AA/) becomes the QR code, unless one was entered."""
-        serial = kit_serial(next(iter(files.values())), self.log_dir)
-        if serial and not db.get(run_id)["qr"]:
+        path = next(iter(files.values()))
+        serial, qr = kit_serial(path, self.log_dir), db.get(run_id)["qr"]
+        if serial and qr != serial and (not qr or qr == path.parent.name):   # empty, or the attempt folder (AC)
             try:
                 db.set_qr(run_id, serial)
             except ValueError:
