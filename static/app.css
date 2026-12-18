@@ -459,6 +459,8 @@ tr.flash { animation: rowflash 1.2s ease-out 3; }
 .conn .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); }
 .conn.off .dot { background: var(--nok); }
 .bench-pick { font: inherit; padding: 8px 10px; border: 1px solid #cfd3da; border-radius: 6px; background: #fff; }
+.date-pick { font: inherit; padding: 7px 8px; border: 1px solid #cfd3da; border-radius: 6px; background: #fff; }
+.date-field { display: inline-flex; align-items: center; gap: 6px; color: var(--muted-aa); }
 
 /* admin: bench list */
 .bench-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px; }

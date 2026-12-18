@@ -468,3 +468,22 @@ def test_register_pages_and_chart_periods(tmp_path, monkeypatch):
     assert client.get("/api/summary?days=7").get_json()["days"] == 14          # unknown period: default
     month = client.get("/api/summary?days=0").get_json()                       # this month, per day
     assert month["unit"] == "day" and month["daily"][0]["date"].endswith("-01") and len(month["daily"]) == time.localtime().tm_mday
+
+
+def test_register_filters_by_date_range_and_failed_step(tmp_path, monkeypatch):
+    logs, client = dec_setup(tmp_path, monkeypatch)
+    app.live.scan()
+    runs = client.get("/api/runs").get_json()
+    days = sorted({r["run_id"][:8] for r in runs["runs"]})
+    first = f"{days[0][:4]}-{days[0][4:6]}-{days[0][6:]}"
+    on_first = client.get(f"/api/runs?from={first}&to={first}").get_json()
+    assert 0 < on_first["total"] <= runs["total"] and all(r["run_id"].startswith(days[0]) for r in on_first["runs"])
+    assert client.get("/api/runs?from=1999-01-01&to=1999-01-31").get_json()["total"] == 0
+    assert client.get("/api/runs?from=junk").get_json()["total"] == runs["total"]      # bad date ignored
+    clutch = client.get("/api/runs?step=4 Clutch sequence").get_json()
+    assert clutch["steps"][3] == "4 Clutch sequence"
+    nok = client.get("/api/runs?result=NOK").get_json()["runs"]
+    expected = {r["run_id"] for r in nok if "4 Clutch sequence" in (db.get(r["run_id"])["failed"] or "").split("\n")}
+    assert {r["run_id"] for r in clutch["runs"]} == expected
+    csv_text = client.get("/export.csv?from=1999-01-01&to=1999-01-31").get_data(as_text=True)
+    assert len(csv_text.strip().splitlines()) == 1                                      # header only

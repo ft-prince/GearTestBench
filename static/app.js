@@ -26,7 +26,7 @@ const state = {
   view: null,            // { name, render(), refresh() }
   lastResults: new Map(), // run_id -> last seen result (for highlight)
   highlight: new Set(),
-  register: { q: "", result: "", bench: "", page: 0 },
+  register: { q: "", result: "", bench: "", from: "", to: "", step: "", page: 0 },
   trendDays: 0,           // chart period on the bench pages (0 = this month)
   benches: [],            // [{ id, name }] from /api/benches, for the register filter
   role: "operator",       // operator | supervisor | admin (from /api/session)
@@ -505,6 +505,24 @@ function wallView() {
 
 /* ---------- register ---------- */
 
+function isoDay(date) {
+  return date.toLocaleDateString("en-CA");   // YYYY-MM-DD in local time, what <input type=date> uses
+}
+
+function dateRanges() {
+  const today = new Date();
+  const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+  const weekAgo = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 6);
+  const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
+  return [
+    ["Any date", "", ""],
+    ["Today", isoDay(today), isoDay(today)],
+    ["Yesterday", isoDay(yesterday), isoDay(yesterday)],
+    ["Last 7 days", isoDay(weekAgo), isoDay(today)],
+    ["This month", isoDay(monthStart), isoDay(today)],
+  ];
+}
+
 function registerView() {
   const reg = state.register;
   const results = el("div", { class: "register-results", "aria-live": "polite" });
@@ -515,6 +533,15 @@ function registerView() {
   });
   const chips = el("div", { class: "filter-chips", role: "group", "aria-label": "Filter by result" });
   const benchPick = el("select", { class: "bench-pick", "aria-label": "Filter by bench" });
+  const fromPick = el("input", { type: "date", class: "date-pick", value: reg.from, "aria-label": "From date" });
+  const toPick = el("input", { type: "date", class: "date-pick", value: reg.to, "aria-label": "To date" });
+  const stepPick = el("select", { class: "bench-pick", "aria-label": "Filter by failed step" },
+    el("option", { value: "", text: "Any step" }));
+  const ranges = el("div", { class: "filter-chips", role: "group", "aria-label": "Date range" });
+  const apply = (changes) => { Object.assign(reg, changes, { page: 0 }); syncControls(); guarded(refresh); };
+  fromPick.addEventListener("change", () => apply({ from: fromPick.value }));
+  toPick.addEventListener("change", () => apply({ to: toPick.value }));
+  stepPick.addEventListener("change", () => apply({ step: stepPick.value, result: stepPick.value ? "NOK" : reg.result }));
   benchPick.addEventListener("change", () => { reg.bench = benchPick.value; reg.page = 0; syncControls(); guarded(refresh); });
   let timer = null;
 
@@ -525,9 +552,20 @@ function registerView() {
     benchPick.value = reg.bench;
   }
 
+  function filterParams() {
+    return { q: reg.q, result: reg.result, bench: reg.bench, from: reg.from, to: reg.to, step: reg.step };
+  }
+
   function syncControls() {
-    const params = new URLSearchParams({ q: reg.q, result: reg.result, bench: reg.bench });
+    const params = new URLSearchParams(filterParams());
     exportLink.href = `/export.csv?${params}`;
+    fromPick.value = reg.from;
+    toPick.value = reg.to;
+    stepPick.value = reg.step;
+    ranges.replaceChildren(...dateRanges().map(([label, from, to]) => el("button", {
+      type: "button", class: "chip-filter", "aria-pressed": String(reg.from === from && reg.to === to), text: label,
+      onclick: () => apply({ from, to }),
+    })));
     chips.replaceChildren(...FILTERS.map(([value, label]) => el("button", {
       type: "button", class: "chip-filter", "aria-pressed": String(reg.result === value), text: label,
       onclick: () => { reg.result = value; reg.page = 0; syncControls(); guarded(refresh); },
@@ -539,9 +577,12 @@ function registerView() {
       state.benches = (await api("/api/benches")).benches.map(({ id, name }) => ({ id, name }));
       syncBenches();
     }
-    const params = new URLSearchParams({ q: reg.q, result: reg.result, bench: reg.bench,
-      limit: REGISTER_PAGE, offset: reg.page * REGISTER_PAGE });
+    const params = new URLSearchParams({ ...filterParams(), limit: REGISTER_PAGE, offset: reg.page * REGISTER_PAGE });
     const list = await api(`/api/runs?${params}`);
+    if (stepPick.options.length === 1) {
+      stepPick.append(...list.steps.map((name) => el("option", { value: name, text: `Failed: ${name}` })));
+      stepPick.value = reg.step;
+    }
     const pages = Math.max(1, Math.ceil(list.total / REGISTER_PAGE));
     if (reg.page >= pages) {            // filter shrank the list: jump to its last page
       reg.page = pages - 1;
@@ -578,6 +619,10 @@ function registerView() {
     el("h1", { class: "page-title", text: "Test register" }),
     el("section", { class: "card" }, [
       el("div", { class: "toolbar" }, [search, benchPick, chips, exportLink]),
+      el("div", { class: "toolbar" }, [
+        el("label", { class: "date-field" }, ["From ", fromPick]), el("label", { class: "date-field" }, ["To ", toPick]),
+        ranges, stepPick,
+      ]),
       results,
     ]),
   );

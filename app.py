@@ -31,6 +31,8 @@ from bench_check import STEPS, group_runs
 from live import Live
 from report import CSS, section_html
 
+STEP_NAMES = [s[0] for s in STEPS]   # "4 Clutch sequence": the names the failed-step filter accepts
+
 LOG_DIR = os.environ.get("LOG_DIR")
 SSE_HEARTBEAT_SECONDS = 15
 TREND_DAYS = 14                     # default chart period
@@ -138,6 +140,18 @@ def old_run_link(run_id):
 
 
 # ---------- API ----------
+def day_arg(name):
+    """?from= / ?to= as YYYY-MM-DD (what <input type=date> sends) -> 'YYYYMMDD'; anything else is ignored."""
+    value = request.args.get(name, "")
+    return value.replace("-", "") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else ""
+
+
+def list_filters():
+    """Date range and failed step of the register / export."""
+    step = request.args.get("step", "")
+    return {"since": day_arg("from"), "until": day_arg("to"), "step": step if step in STEP_NAMES else ""}
+
+
 def bench_arg():
     """?bench=<id> filter: '' = all benches; an unknown id is a 404."""
     bench_id = request.args.get("bench", "")
@@ -199,9 +213,10 @@ def api_runs():
     limit = max(1, min(request.args.get("limit", MAX_LIST, type=int) or MAX_LIST, MAX_LIST))
     offset = max(0, request.args.get("offset", 0, type=int) or 0)
     q, result, bench_id = request.args.get("q", ""), request.args.get("result", ""), bench_arg()
-    rows = db.find(q, result, limit, bench_id, offset)
-    return jsonify({"runs": [summary(r) for r in rows], "total": db.count(q, result, bench_id),
-                    "offset": offset, "limit": limit})
+    filters = list_filters()
+    rows = db.find(q, result, limit, bench_id, offset, **filters)
+    return jsonify({"runs": [summary(r) for r in rows], "total": db.count(q, result, bench_id, **filters),
+                    "offset": offset, "limit": limit, "steps": STEP_NAMES})
 
 
 @app.get("/api/benches")
@@ -454,7 +469,7 @@ def export_csv():
     w = csv.writer(out)
     w.writerow(["run_id", "bench", "qr_code", "result", "judged_result", "override_by", "override_reason", "override_at",
                 "recorded", "checked_at", "files", "reasons"] + [s[0] for s in STEPS])
-    for r in db.find(request.args.get("q", ""), request.args.get("result", ""), bench=bench_arg()):
+    for r in db.find(request.args.get("q", ""), request.args.get("result", ""), bench=bench_arg(), **list_filters()):
         steps = {f"{s['no']} {s['name']}": {True: "OK", False: "; ".join(c["text"] for c in s["checks"]), None: "waiting"}[s["ok"]]
                  for s in json.loads(r["steps"])}
         w.writerow([safe_cell(v) for v in [r["run_id"], bench_name(r["bench"]), r["qr"], summary(r)["result"], r["result"], r["override_by"],

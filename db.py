@@ -121,26 +121,33 @@ def set_override(run_id, result, by, reason):
           (result, by, reason, now() if result else "", run_id))
 
 
-def _matching(text, result, bench):
-    """WHERE clause + args shared by find() and count()."""
+def _matching(text, result, bench, since="", until="", step=""):
+    """WHERE clause + named args shared by find() and count(). since/until: 'YYYYMMDD' (inclusive);
+    step: a failed step as the NOK-by-step chart names it ('4 Clutch sequence')."""
+    if step:
+        fill_failed()
     like = "%" + text.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
-    where = (f"(?1 = '%%' OR run_id LIKE ?1 ESCAPE '\\' OR qr LIKE ?1 ESCAPE '\\' OR {EFFECTIVE} LIKE ?1 ESCAPE '\\')"
-             f" AND (?2 = '' OR {EFFECTIVE} = ?2) AND (?3 = '' OR bench = ?3)")
-    return where, [like, result if result in RESULTS else "", bench]
+    where = (f"(:like = '%%' OR run_id LIKE :like ESCAPE '\\' OR qr LIKE :like ESCAPE '\\' OR {EFFECTIVE} LIKE :like ESCAPE '\\')"
+             f" AND (:result = '' OR {EFFECTIVE} = :result) AND (:bench = '' OR bench = :bench)"
+             " AND (:since = '' OR substr(run_id, 1, 8) >= :since) AND (:until = '' OR substr(run_id, 1, 8) <= :until)"
+             " AND (:step = '' OR instr(char(10) || failed || char(10), char(10) || :step || char(10)) > 0)")
+    return where, {"like": like, "result": result if result in RESULTS else "", "bench": bench,
+                   "since": since, "until": until, "step": step}
 
 
-def find(text="", result="", limit=None, bench="", offset=0):
-    """Runs whose run id, QR code or result contains text (optionally one result / one bench), newest first."""
-    where, args = _matching(text, result, bench)
+def find(text="", result="", limit=None, bench="", offset=0, **filters):
+    """Runs whose run id, QR code or result contains text (optionally one result / bench / date range / failed step),
+    newest first."""
+    where, args = _matching(text, result, bench, **filters)
     sql = f"SELECT * FROM runs WHERE {where} ORDER BY run_id DESC"
     if limit:
-        sql += " LIMIT ?4 OFFSET ?5"
-        args += [int(limit), max(0, int(offset))]
+        sql += " LIMIT :limit OFFSET :offset"
+        args = {**args, "limit": int(limit), "offset": max(0, int(offset))}
     return query(sql, args)
 
 
-def count(text="", result="", bench=""):
-    where, args = _matching(text, result, bench)
+def count(text="", result="", bench="", **filters):
+    where, args = _matching(text, result, bench, **filters)
     return query(f"SELECT COUNT(*) AS n FROM runs WHERE {where}", args)[0]["n"]
 
 
@@ -158,17 +165,23 @@ def counts_by_day(first_day, bench=""):
     return out
 
 
+def fill_failed():
+    """Runs stored before the 'failed' column get it filled in once."""
+    old = query("SELECT run_id, steps FROM runs WHERE failed IS NULL")
+    if not old:
+        return
+    con = _connect()
+    try:
+        with con:
+            con.executemany("UPDATE runs SET failed = ? WHERE run_id = ?",
+                            [(failed_steps(json.loads(r["steps"])), r["run_id"]) for r in old])
+    finally:
+        con.close()
+
+
 def nok_steps(first_day, bench=""):
     """Count of NOK per step name ('4 Clutch sequence') for runs on/after first_day (YYYYMMDD)."""
-    old = query("SELECT run_id, steps FROM runs WHERE failed IS NULL")          # runs stored before the column
-    if old:
-        con = _connect()
-        try:
-            with con:
-                con.executemany("UPDATE runs SET failed = ? WHERE run_id = ?",
-                                [(failed_steps(json.loads(r["steps"])), r["run_id"]) for r in old])
-        finally:
-            con.close()
+    fill_failed()
     counts = {}
     for r in query(f"SELECT failed FROM runs WHERE {EFFECTIVE} = 'NOK' AND run_id >= ? AND (? = '' OR bench = ?)",
                    (first_day, bench, bench)):
