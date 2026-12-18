@@ -308,6 +308,7 @@ function renderTrend(daily, unit = "day", days = 14) {
     const x = LEFT + slot * i + (slot - barW) / 2;
     const name = unit === "week" ? `Week of ${day.date}` : unit === "month" ? bucketLabel(day.date, unit) : day.date;
     const group = svg("g", {}, [svg("title", { text: `${name}: ${day.ok} OK, ${day.nok} NOK` })]);
+    if (day.ok + day.nok === 0) group.append(svg("rect", { x, y: TOP + plotH - 2, width: barW, height: 2, class: "bar-zero" }));
     group.append(svg("rect", { x, y: y(day.ok), width: barW, height: plotH + TOP - y(day.ok), class: "bar-ok" }));
     group.append(svg("rect", { x, y: y(day.ok + day.nok), width: barW, height: y(day.ok) - y(day.ok + day.nok), class: "bar-nok" }));
     chart.append(group);
@@ -389,7 +390,14 @@ function benchTitle(summary, benchId) {
     el("a", { class: "back", href: "#/" }, [icon("left"), " All benches"]),
     el("h1", { class: "page-title", text: name }),
     summary.bench ? connPill(summary.bench.online) : null,
+    summary.bench && summary.bench.importing ? importNote(summary.bench.importing) : null,
   ]);
+}
+
+function importNote({ done, total }) {
+  const pct = total ? Math.floor((100 * done) / total) : 0;
+  return el("span", { class: "import-note", role: "status" },
+    `Importing older tests: ${done.toLocaleString()} of ${total.toLocaleString()} kit folders (${pct}%) · charts fill in as it goes`);
 }
 
 function benchMissing() {

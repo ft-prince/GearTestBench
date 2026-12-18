@@ -145,7 +145,8 @@ function adminView() {
     const w = saved.watch || {};
     if (w.online) {
       return el("span", { class: "status-ok" }, [icon("check"),
-        ` Connected · ${plural(w.runs_in_folder || 0, "kit")} in folder · last scan ${(w.last_scan || "—").replace("T", " ")}`]);
+        ` Connected · ${plural(w.runs_in_folder || 0, "kit")} in folder · last scan ${(w.last_scan || "—").replace("T", " ")}`
+        + (w.importing ? ` · importing history ${w.importing.done.toLocaleString()} / ${w.importing.total.toLocaleString()}` : "")]);
     }
     return el("span", { class: "status-nok" }, [icon("cross"), ` Offline · ${w.error || "folder not reached yet"}`]);
   }

@@ -417,10 +417,11 @@ def test_big_share_reads_new_kits_every_poll_and_old_kits_in_slices(tmp_path, mo
     count = lambda: len(client.get("/api/runs").get_json()["runs"])
     bench.scan(budget=0)                                   # the 2 new kits + one slice (1 old kit)
     assert count() == 3 and bench.runs_in_folder == 11
+    assert client.get("/api/summary?bench=1").get_json()["bench"]["importing"] == {"done": 1, "total": 9}
     bench.scan(budget=0)
     assert count() == 4
     bench.scan()                                           # rest of the sweep
-    assert count() == 11
+    assert count() == 11 and bench.importing is None       # history done: progress note gone
     first = client.get("/api/runs").get_json()["runs"][-1]["run_id"]
     assert client.get(f"/api/runs/{first}").get_json()["steps"][0]["charts_svg"]   # detail found without a glob
     app.live = live.Live(logs)                             # after a restart: found through the kit serial

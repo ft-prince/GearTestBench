@@ -478,3 +478,6 @@ tr.flash { animation: rowflash 1.2s ease-out 3; }
 .pager-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .btn-small { padding: 6px 12px; font-size: 0.9rem; }
 .btn-small:disabled { opacity: 0.45; cursor: default; }
+
+.import-note { flex-basis: 100%; font-size: 0.95rem; color: #9a6412; }
+.trend .bar-zero { fill: var(--border); }

@@ -152,7 +152,8 @@ def api_summary():
     bench = live.benches.get(bench_id)
     err = bench.error if bench else live.error
     latest = db.find(limit=1, bench=bench_id)
-    about = {"bench": {"id": bench.id, "name": bench.name, "online": bench.is_online()}} if bench else {}
+    about = {"bench": {"id": bench.id, "name": bench.name, "online": bench.is_online(),
+                       "importing": bench.importing}} if bench else {}
     days = request.args.get("days", TREND_DAYS, type=int)
     days = days if days in PERIODS else TREND_DAYS
     today = datetime.date.today()
@@ -358,7 +359,8 @@ def admin_logout():
 def settings_json():
     return {"benches": [{"id": b.id, "name": b.name, "log_dir": str(b.log_dir),
                          "watch": {"online": b.is_online(), "last_scan": b.last_scan, "error": b.error,
-                                   "runs_in_folder": b.runs_in_folder}} for b in live.benches.values()],
+                                   "runs_in_folder": b.runs_in_folder, "importing": b.importing}}
+                 for b in live.benches.values()],
             "fields": settings.fields_json(live.values)}
 
 

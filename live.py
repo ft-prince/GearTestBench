@@ -115,6 +115,8 @@ class Bench:
         self._files = {}                                  # timestamp -> {prefix: path}, so detail views skip a glob
         self._backlog = None                              # iterator over older kit folders still to sweep
         self._next_sweep = 0.0
+        self.importing = None                             # {"done", "total"} during the first history import
+        self._imported = False
 
     def key(self, timestamp):
         return db.run_key(self.id, timestamp)
@@ -217,11 +219,16 @@ class Bench:
             if now < self._next_sweep:
                 return
             cutoff = now - RECENT_SECONDS
-            self._backlog = iter([f for mtime, f in folders if mtime < cutoff])
+            older = [f for mtime, f in folders if mtime < cutoff]
+            self._backlog = iter(older)
+            if not self._imported:
+                self.importing = {"done": 0, "total": len(older)}
         deadline = None if budget is None else time.time() + budget
         stored, published = False, time.time()
         for folder in self._backlog:
             stored = self.judge(group_runs(folder, depths=KIT_DEPTHS), now, quiet=True) or stored
+            if self.importing:
+                self.importing = {**self.importing, "done": self.importing["done"] + 1}
             if stored and time.time() - published > REFRESH_EVERY_SECONDS:   # dashboards refresh while importing
                 self.hub.publish({"run_id": "", "bench": self.id, "result": "", "type": "bench"})
                 stored, published = False, time.time()
@@ -229,6 +236,8 @@ class Bench:
                 break
         else:
             self._backlog, self._next_sweep = None, time.time() + SWEEP_EVERY_SECONDS
+            if self.importing is not None:                # history complete: dashboards drop the progress note
+                self.importing, self._imported, stored = None, True, True
         if stored:                                        # one refresh per slice, not one per old run
             self.hub.publish({"run_id": "", "bench": self.id, "result": "", "type": "bench"})
 
