@@ -7,7 +7,7 @@ const SEARCH_DEBOUNCE_MS = 250;
 const HIGHLIGHT_MS = 4000;
 const RECENT_LIMIT = 10;
 const REGISTER_PAGE = 50;     // register rows per page
-const PERIODS = [[14, "14 days"], [30, "30 days"], [90, "3 months"], [180, "6 months"], [365, "12 months"]];
+const PERIODS = [[0, "This month"], [14, "14 days"], [30, "30 days"], [90, "3 months"], [180, "6 months"], [365, "12 months"]];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const MAX_AXIS_LABELS = 8;
 const FILES_TOTAL_DEFAULT = 7;
@@ -266,7 +266,11 @@ function shortDate(iso) {
 }
 
 function periodLabel(days) {
-  return (PERIODS.find(([d]) => d === days) || PERIODS[0])[1];
+  return (PERIODS.find(([d]) => d === days) || PERIODS[1])[1];
+}
+
+function periodTitle(days) {
+  return days === 0 ? "This month" : `Last ${periodLabel(days)}`;
 }
 
 function bucketLabel(iso, unit) {
@@ -292,7 +296,7 @@ function renderTrend(daily, unit = "day", days = 14) {
   const barW = Math.min(28, slot * 0.6);
   const totals = daily.reduce((a, d) => [a[0] + d.ok, a[1] + d.nok], [0, 0]);
   const chart = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "trend", role: "img",
-    "aria-label": `Last ${periodLabel(days)}: ${totals[0]} OK, ${totals[1]} NOK` });
+    "aria-label": `${periodTitle(days)}: ${totals[0]} OK, ${totals[1]} NOK` });
   chart.append(svg("title", { text: `OK vs NOK tests per ${unit}` }));
   const every = Math.ceil(daily.length / MAX_AXIS_LABELS);
   for (let i = 0; i <= TREND_TICKS; i += 1) {
@@ -315,7 +319,7 @@ function renderTrend(daily, unit = "day", days = 14) {
     el("span", { class: "key key-ok", text: "OK" }), el("span", { class: "key key-nok", text: "NOK" }),
   ]);
   const per = unit === "day" ? "" : ` · per ${unit}`;
-  return card(`Last ${periodLabel(days)}${per}`, el("div", {}, [chart, legend]));
+  return card(`${periodTitle(days)}${per}`, el("div", {}, [chart, legend]));
 }
 
 function renderPareto(rows, days = 14) {
@@ -327,7 +331,7 @@ function renderPareto(rows, days = 14) {
     })),
     el("span", { class: "pareto-count", text: r.count }),
   ]));
-  return card(`NOK by step · last ${periodLabel(days)}`, el("ol", { class: "pareto" }, items));
+  return card(`NOK by step · ${periodTitle(days).toLowerCase()}`, el("ol", { class: "pareto" }, items));
 }
 
 function filesCell(run) {

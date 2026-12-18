@@ -34,7 +34,7 @@ from report import CSS, section_html
 LOG_DIR = os.environ.get("LOG_DIR")
 SSE_HEARTBEAT_SECONDS = 15
 TREND_DAYS = 14                     # default chart period
-PERIODS = {14: "day", 30: "day", 90: "week", 180: "month", 365: "month"}   # ?days= choices and their bar size
+PERIODS = {0: "day", 14: "day", 30: "day", 90: "week", 180: "month", 365: "month"}   # ?days= choices (0 = this month)
 MAX_LIST = 500
 RUN_ID = re.compile(r"[0-9]{8}_[0-9]{6}-[0-9]{1,6}")     # "<MMARTE timestamp>-<bench id>"
 MAX_STREAMS = 24        # live dashboards at once; waitress threads are sized above this
@@ -156,7 +156,7 @@ def api_summary():
     days = request.args.get("days", TREND_DAYS, type=int)
     days = days if days in PERIODS else TREND_DAYS
     today = datetime.date.today()
-    first = today - datetime.timedelta(days=days - 1)
+    first = today.replace(day=1) if days == 0 else today - datetime.timedelta(days=days - 1)
     by_day = db.counts_by_day(first.strftime("%Y%m%d"), bench_id)
     t = by_day.get(today.strftime("%Y%m%d"), {})
     ok, nok, inc = t.get("OK", 0), t.get("NOK", 0), t.get("INCOMPLETE", 0)

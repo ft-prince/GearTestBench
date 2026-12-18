@@ -462,3 +462,5 @@ def test_register_pages_and_chart_periods(tmp_path, monkeypatch):
     assert sum(d["ok"] + d["nok"] for d in s["daily"]) == 22                  # Dec kits all inside 12 months
     assert sum(r["count"] for r in s["nok_by_step"]) > 0
     assert client.get("/api/summary?days=7").get_json()["days"] == 14          # unknown period: default
+    month = client.get("/api/summary?days=0").get_json()                       # this month, per day
+    assert month["unit"] == "day" and month["daily"][0]["date"].endswith("-01") and len(month["daily"]) == time.localtime().tm_mday
