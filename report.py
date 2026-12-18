@@ -4,13 +4,16 @@ Usage: python report.py <log_folder> [report.html]
 Open the HTML file in any browser. No extra installs (plain SVG charts).
 """
 import html
+import logging
 import sys
 import webbrowser
 from pathlib import Path
 
 import xlrd
 
-from bench_check import STEPS, file_name, resolve, gear_error_segments, group_runs, judge_step, read_daq
+from bench_check import STEPS, apply_rule, file_name, resolve, gear_error_segments, group_runs, judge_step, read_daq
+
+log = logging.getLogger("bench.report")
 
 W, H, PAD = 980, 230, 45
 RIGHT = 80                 # room for limit labels
@@ -114,22 +117,34 @@ def check(detail):
     return {"ok": False, "text": detail.removeprefix("NOK").strip()}
 
 
-def judge_steps(run_id, files, final=True, limits=None):
-    """One dict per step. final=False: steps whose file has not arrived yet are pending (ok None)."""
+def judge_steps(run_id, files, final=True, limits=None, charts=True):
+    """One dict per step. final=False: steps whose file has not arrived yet are pending (ok None).
+    Each file is read once; charts=False (history import) skips drawing them."""
     steps = []
     for no, (name, prefix, list_no, rules) in enumerate(STEPS, 1):
         rules = resolve(rules, limits)
         path = files.get(prefix)
         step = {"no": no, "name": name.split(" ", 1)[1], "file": path.name if path else file_name(prefix, run_id),
                 "present": path is not None, "sheet": f"Loop 1 DAQlist {list_no}", "ok": None, "checks": [], "charts_svg": []}
-        if path is not None or final:
-            ok, details = judge_step(path, list_no, rules)
-            step.update(ok=ok, checks=[check(d) for d in details])
-        if path is not None:
+        if path is None:
+            if final:
+                ok, details = judge_step(None, list_no, rules)
+                step.update(ok=ok, checks=[check(d) for d in details])
+            steps.append(step)
+            continue
+        try:
+            daq = read_daq(path, list_no)
+        except Exception as exc:   # corrupt/locked/half-written file reads as NOK, never crashes the watcher
+            step.update(ok=False, checks=[check(f"cannot read {path.name}: {exc}")])
+            steps.append(step)
+            continue
+        results = [apply_rule(daq, r) for r in rules]
+        step.update(ok=all(ok for ok, _ in results), checks=[check(f"{'OK ' if ok else 'NOK'} {msg}") for ok, msg in results])
+        if charts:
             try:
-                step["charts_svg"] = step_charts(read_daq(path, list_no), rules)
+                step["charts_svg"] = step_charts(daq, rules)
             except Exception:
-                pass  # judge_step already reported the read error in checks
+                log.exception("charts for %s failed", path.name)
         steps.append(step)
     return steps
 

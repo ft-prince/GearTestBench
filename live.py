@@ -35,7 +35,7 @@ READ_RETRIES = 3        # polls to retry a file that fails to read before judgin
 OFFLINE_AFTER_SECONDS = 30   # a bench whose folder was not reached for this long shows as offline
 OFFLINE_AFTER_POLLS = 5
 RECENT_SECONDS = 2 * 86400   # kit folders created/changed within this are re-read every poll
-BACKFILL_SECONDS = 3         # per poll, at most this long on older kit folders
+REFRESH_EVERY_SECONDS = 10   # while importing history, dashboards refresh this often
 SWEEP_EVERY_SECONDS = 600    # after a full sweep of older kits, wait this long before the next
 KIT_DEPTHS = ("", "*/")      # <serial>/file or <serial>/AA/file
 
@@ -81,10 +81,11 @@ def is_final(files, key, now, missing_after_seconds):
 
 
 @functools.lru_cache(maxsize=32)   # ponytail: charts are ~100 kB per run; 32 recent runs kept in memory
-def build_detail(run_id, key, final, limits):
-    """limits: tuple(sorted(limits.items())) so the cache key changes when an admin edits a limit."""
+def build_detail(run_id, key, final, limits, charts=True):
+    """limits: tuple(sorted(limits.items())) so the cache key changes when an admin edits a limit.
+    charts=False for the history import: judged and stored, charts drawn only when someone opens the test."""
     files = {prefix: Path(path) for prefix, path, _, _ in key}
-    steps = judge_steps(run_id, files, final, dict(limits))
+    steps = judge_steps(run_id, files, final, dict(limits), charts)
     if not final:   # a step that already failed can't come good: show red now, keep watching for the rest
         result = "NOK" if any(s["ok"] is False for s in steps) else "INCOMPLETE"
     else:
@@ -108,6 +109,7 @@ class Bench:
         self.runs_in_folder = 0
         self.stopped = False
         self._wake = threading.Event()
+        self._stop = threading.Event()
         self._retries = {}                                # run key -> failed read attempts
         self._seen = {}                                   # run key -> (key, final) last stored
         self._files = {}                                  # timestamp -> {prefix: path}, so detail views skip a glob
@@ -166,7 +168,7 @@ class Bench:
                 self._seen[run_id] = (key, final)
                 self.fill_serial(run_id, files)           # fixes serials stored by older versions
                 return False
-        d = build_detail(timestamp, key, final, hub.limits)
+        d = build_detail(timestamp, key, final, hub.limits, not quiet)
         if has_read_error(d) and self._retries.get(run_id, 0) < READ_RETRIES:
             self._retries[run_id] = self._retries.get(run_id, 0) + 1
             build_detail.cache_clear()                    # don't keep a transient read failure
@@ -217,18 +219,22 @@ class Bench:
             cutoff = now - RECENT_SECONDS
             self._backlog = iter([f for mtime, f in folders if mtime < cutoff])
         deadline = None if budget is None else time.time() + budget
-        stored = False
+        stored, published = False, time.time()
         for folder in self._backlog:
             stored = self.judge(group_runs(folder, depths=KIT_DEPTHS), now, quiet=True) or stored
+            if stored and time.time() - published > REFRESH_EVERY_SECONDS:   # dashboards refresh while importing
+                self.hub.publish({"run_id": "", "bench": self.id, "result": "", "type": "bench"})
+                stored, published = False, time.time()
             if self.stopped or (deadline is not None and time.time() > deadline):
                 break
         else:
-            self._backlog, self._next_sweep = None, now + SWEEP_EVERY_SECONDS
-        if stored:                                        # one refresh for the whole slice, not one per old run
+            self._backlog, self._next_sweep = None, time.time() + SWEEP_EVERY_SECONDS
+        if stored:                                        # one refresh per slice, not one per old run
             self.hub.publish({"run_id": "", "bench": self.id, "result": "", "type": "bench"})
 
-    def scan(self, budget=None):
-        """One poll. budget: seconds to spend on older kits (None = all of them, used by tests and 'Scan now')."""
+    def scan(self, budget=None, sweep=True):
+        """One poll. budget: seconds to spend on older kits (None = all). The watcher passes sweep=False: older kits
+        are imported by their own thread (backfill_loop), so a long import never delays a live result."""
         was_online = self.is_online()
         if not self.log_dir.is_dir():
             self.error = f"{self.name}: log folder not reachable: {self.log_dir}. Is the laptop on and the folder shared?"
@@ -244,7 +250,8 @@ class Bench:
                 if mtime < now - RECENT_SECONDS or self.stopped:
                     break
                 self.judge(group_runs(folder, depths=KIT_DEPTHS), now)
-            self.sweep(folders, now, budget)
+            if sweep:
+                self.sweep(folders, now, budget)
             self.last_ok = time.time()
         self.last_scan = db.now()
         if self.is_online() != was_online:                # wall shows connected / offline
@@ -253,19 +260,32 @@ class Bench:
     def loop(self):
         while not self.stopped:
             try:
-                self.scan(BACKFILL_SECONDS)
+                self.scan(sweep=False)
             except Exception:                             # never let the watcher die silently
                 log.exception("%s: scan failed", self.name)
                 self.error = f"{self.name}: folder scan failed - see server log"
             self._wake.wait(self.hub.poll_seconds)
             self._wake.clear()
 
+    def backfill_loop(self):
+        """Older kit folders (history import, re-tests into old folders), newest first, then again every
+        SWEEP_EVERY_SECONDS. ponytail: one thread per bench; a thread pool if one laptop's import is still too slow."""
+        while not self.stopped:
+            try:
+                if self.log_dir.is_dir():
+                    self.sweep(kit_folders(self.log_dir), time.time(), None)
+            except Exception:
+                log.exception("%s: history import failed", self.name)
+            self._stop.wait(SWEEP_EVERY_SECONDS)
+
     def start(self):
         threading.Thread(target=self.loop, name=f"watch-{self.id}", daemon=True).start()
+        threading.Thread(target=self.backfill_loop, name=f"import-{self.id}", daemon=True).start()
 
     def stop(self):
         self.stopped = True
         self._wake.set()
+        self._stop.set()
 
 
 class Live:
