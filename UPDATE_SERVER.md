@@ -3,24 +3,7 @@
 Every block below is ready to copy: GitHub shows a copy button at the top right of each grey box.
 Paste into **Command Prompt** (Start → type `cmd`) and press Enter.
 
-## 0. Set the names once per window
-
-Many commands below use `%PC%` (the bench laptop's name) and `%SHARE%` (its log folder).
-Run this first in every new Command Prompt window.
-
-Bench 1 (the laptop in use now):
-
-```bat
-set PC=INGUR01LMCVBX
-set SHARE=\\INGUR01LMCVBX\D$\Gear Box Test Bench\Target
-```
-
-Another laptop (put its name instead of `LAPTOP-NAME`):
-
-```bat
-set PC=LAPTOP-NAME
-set SHARE=\\%PC%\D$\Gear Box Test Bench\Target
-```
+The commands use Bench 1's laptop `INGUR01LMCVBX`. For another laptop, replace `INGUR01LMCVBX` with its name.
 
 ## 1. Get the latest version and restart
 
@@ -68,7 +51,7 @@ schtasks /delete /tn "Renata Gear Test Monitoring" /f
 **a) Save the share login for the user that runs the app** (the Marelli person types the password; it is not shown):
 
 ```bat
-cmdkey /add:%PC% /user:DOMAIN\username /pass
+cmdkey /add:INGUR01LMCVBX /user:DOMAIN\username /pass
 ```
 
 Check what is saved:
@@ -96,8 +79,8 @@ The `nssm` line says *service not installed* if the service was already removed;
 ## 4. Check a laptop's folder before adding it
 
 ```bat
-ping %PC%
-dir "%SHARE%"
+ping INGUR01LMCVBX
+dir "\\INGUR01LMCVBX\D$\Gear Box Test Bench\Target"
 ```
 
 If it lists the kit-serial folders, put the `\\...` path in the bench's folder box in **Admin → Benches**, then **Save**.
@@ -109,27 +92,21 @@ Use the `\\...` path, not a mapped drive letter (`Z:`).
 All kit folders:
 
 ```bat
-dir "%SHARE%" /ad /b | find /c /v ""
+dir "\\INGUR01LMCVBX\D$\Gear Box Test Bench\Target" /ad /b | find /c /v ""
 ```
 
-Bench 1, kit folders per day in December 2026 (ready to paste, no `set` needed):
+Kit folders per day in December 2026:
 
 ```bat
 for %d in (01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31) do @(echo 12/%d & dir "\\INGUR01LMCVBX\D$\Gear Box Test Bench\Target" /ad | find /c "12/%d/2026")
 ```
 
-Any laptop, any month (run section 0 first; type `%SHARE%` exactly like that, it is filled in by `set SHARE=`; change `M` and `Y`):
-
-```bat
-set M=12
-set Y=2026
-for %d in (01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31) do @(echo %M%/%d & dir "%SHARE%" /ad | find /c "%M%/%d/%Y%")
-```
+For another month, change `12/` and `/2026` in the line (e.g. `11/` for November).
 
 Newest kit folders first (Space = next page, Q = quit):
 
 ```bat
-dir "%SHARE%" /ad /o-d | more
+dir "\\INGUR01LMCVBX\D$\Gear Box Test Bench\Target" /ad /o-d | more
 ```
 
 ## 6. Let the TV and the laptops open the dashboard (once)
