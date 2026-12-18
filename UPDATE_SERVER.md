@@ -6,7 +6,16 @@ Paste into **Command Prompt** (Start → type `cmd`) and press Enter.
 ## 0. Set the names once per window
 
 Many commands below use `%PC%` (the bench laptop's name) and `%SHARE%` (its log folder).
-Run this first in every new Command Prompt window, with the real laptop name instead of `LAPTOP-NAME`:
+Run this first in every new Command Prompt window.
+
+Bench 1 (the laptop in use now):
+
+```bat
+set PC=INGUR01LMCVBX
+set SHARE=\\INGUR01LMCVBX\D$\Gear Box Test Bench\Target
+```
+
+Another laptop (put its name instead of `LAPTOP-NAME`):
 
 ```bat
 set PC=LAPTOP-NAME
