@@ -6,9 +6,11 @@ ponytail: polls each folder every poll_seconds (admin setting) instead of OS fil
 network shares where file-system notifications are unreliable.
 A bench folder can hold hundreds of kit folders (<serial>/AA/), so each poll lists the folder once and re-reads only
 kit folders changed in the last RECENT_SECONDS; older kits (history import at first start, re-tests) are swept in
-slices of BACKFILL_SECONDS per poll, so live results never wait behind the import.
+slices of BACKFILL_SECONDS per poll, so live results never wait behind the import. Only kits from this month are
+imported (import_since).
 """
 import collections
+import datetime
 import functools
 import logging
 import os
@@ -38,6 +40,12 @@ RECENT_SECONDS = 2 * 86400   # kit folders created/changed within this are re-re
 REFRESH_EVERY_SECONDS = 10   # while importing history, dashboards refresh this often
 SWEEP_EVERY_SECONDS = 600    # after a full sweep of older kits, wait this long before the next
 KIT_DEPTHS = ("", "*/")      # <serial>/file or <serial>/AA/file
+
+
+def import_since(now):
+    """History import starts at the 1st of the current month; older kit folders are never read.
+    ponytail: by folder mtime (the test day); a re-test into an old kit folder moves it into the window."""
+    return datetime.datetime.fromtimestamp(now).replace(day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
 
 
 def kit_folders(root):
@@ -219,7 +227,8 @@ class Bench:
             if now < self._next_sweep:
                 return
             cutoff = now - RECENT_SECONDS
-            older = [f for mtime, f in folders if mtime < cutoff]
+            since = import_since(now)
+            older = [f for mtime, f in folders if since <= mtime < cutoff]
             self._backlog = iter(older)
             if not self._imported:
                 self.importing = {"done": 0, "total": len(older)}

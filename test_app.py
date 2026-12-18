@@ -413,15 +413,18 @@ def test_big_share_reads_new_kits_every_poll_and_old_kits_in_slices(tmp_path, mo
     old = time.time() - 10 * 24 * HOUR
     for kit in kits[2:]:                                   # 9 kits tested 10 days ago, 2 today
         os.utime(kit, (old, old))
+    ancient = time.time() - 60 * 24 * HOUR                 # before the import window: never read
+    os.utime(kits[-1], (ancient, ancient))
+    monkeypatch.setattr(live, "import_since", lambda now: now - 30 * 24 * HOUR)
     bench = app.live.benches["1"]
     count = lambda: len(client.get("/api/runs").get_json()["runs"])
     bench.scan(budget=0)                                   # the 2 new kits + one slice (1 old kit)
     assert count() == 3 and bench.runs_in_folder == 11
-    assert client.get("/api/summary?bench=1").get_json()["bench"]["importing"] == {"done": 1, "total": 9}
+    assert client.get("/api/summary?bench=1").get_json()["bench"]["importing"] == {"done": 1, "total": 8}
     bench.scan(budget=0)
     assert count() == 4
     bench.scan()                                           # rest of the sweep
-    assert count() == 11 and bench.importing is None       # history done: progress note gone
+    assert count() == 10 and bench.importing is None       # history done; the 60-day-old kit skipped
     first = client.get("/api/runs").get_json()["runs"][-1]["run_id"]
     assert client.get(f"/api/runs/{first}").get_json()["steps"][0]["charts_svg"]   # detail found without a glob
     app.live = live.Live(logs)                             # after a restart: found through the kit serial
