@@ -9,7 +9,7 @@ const RECENT_LIMIT = 10;
 const REGISTER_PAGE = 50;     // register rows per page
 const PERIODS = [[0, "This month"], [14, "14 days"], [30, "30 days"], [90, "3 months"], [180, "6 months"], [365, "12 months"]];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const MAX_AXIS_LABELS = 8;
+const FULL_DATE_MAX_BARS = 14;   // more bars than this: show only the day number under each bar
 const FILES_TOTAL_DEFAULT = 7;
 const TREND_TICKS = 4;
 const TOAST_MS = 6000;
@@ -300,7 +300,7 @@ function renderTrend(daily, unit = "day", days = 14) {
   const chart = svg("svg", { viewBox: `0 0 ${W} ${H}`, class: "trend", role: "img",
     "aria-label": `${periodTitle(days)}: ${totals[0]} OK, ${totals[1]} NOK` });
   chart.append(svg("title", { text: `OK vs NOK tests per ${unit}` }));
-  const every = Math.ceil(daily.length / MAX_AXIS_LABELS);
+  const dayOnly = unit === "day" && daily.length > FULL_DATE_MAX_BARS;
   for (let i = 0; i <= TREND_TICKS; i += 1) {
     const value = (max / TREND_TICKS) * i;
     chart.append(svg("line", { x1: LEFT, x2: W - RIGHT, y1: y(value), y2: y(value), class: "grid" }));
@@ -317,9 +317,8 @@ function renderTrend(daily, unit = "day", days = 14) {
       group.append(svg("text", { x: x + barW / 2, y: y(day.ok + day.nok) - 5, class: "lbl bar-val", "text-anchor": "middle", text: day.ok + day.nok }));
     }
     chart.append(group);
-    if ((daily.length - 1 - i) % every === 0) {
-      chart.append(svg("text", { x: x + barW / 2, y: H - 12, class: "lbl", "text-anchor": "middle", text: bucketLabel(day.date, unit) }));
-    }
+    const label = dayOnly ? String(Number(day.date.slice(8))) : bucketLabel(day.date, unit);
+    chart.append(svg("text", { x: x + barW / 2, y: H - 12, class: "lbl", "text-anchor": "middle", text: label }));
   });
   const legend = el("div", { class: "legend" }, [
     el("span", { class: "key key-ok", text: "OK" }), el("span", { class: "key key-nok", text: "NOK" }),
