@@ -423,7 +423,7 @@ tr.flash { animation: rowflash 1.2s ease-out 3; }
 .view:has(> .wall) { max-width: none; }
 .wall-head, .bench-title { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .wall-head .page-title, .bench-title .page-title { margin: 0; }
-.wall-head .btn { margin-left: auto; }
+.wall-head .wall-recheck { margin-left: auto; }
 .bench-title .back { flex-basis: 100%; }
 .wall { list-style: none; margin: 0; padding: 0; display: grid; gap: 18px;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); }

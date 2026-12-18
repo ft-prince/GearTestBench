@@ -25,7 +25,7 @@ const MIN_CAPTION_MS = 2600;
 const TYPE_DELAY_MS = 85;
 const QR_DEMO = "MAR-GB-26-0418";
 const PRODUCT = "Gear Test Monitoring";
-const TOTAL_MODULES = 3;
+const TOTAL_MODULES = 4;
 const SAMPLES = path.join(ROOT, "samples_dec2026");     // Marelli's real kits: OK/<serial>/AA, NG/<serial>/AA
 const LIVE_OK_KIT = "94G3370EDM1ASY0069587";            // good kit with the longest pressure dips (160 ms)
 const NG_KIT = "94G337111M2ASY0069587";
@@ -504,7 +504,127 @@ MODULES.marelli = async function marelli(t) {
   ]), 9500);
 };
 
-const NAMES = { live: "1-Live-bench-monitoring", admin: "2-Admin-panel", marelli: "3-Marelli-kits-operator-supervisor" };
+// ---------- module 4: the 8-bench wall, bench page, register, admin (run via demo/make_wall_video.sh) ----------
+const WALL_ROOT = process.env.DEMO_WALL_ROOT || "/tmp/demo_wall";
+const LIVE_BENCH = 3;
+const LIVE_KIT = "94G3370B9M2ASY0069587";      // a good kit: the live test ends OK
+const LIVE_FILE_GAP_MS = 2400;
+
+/** One new test on a bench laptop, file by file (copied, so each file is "just written"). */
+async function liveKit(t, serial) {
+  const runId = newRunId();
+  const dir = path.join(WALL_ROOT, `Bench${LIVE_BENCH}`, "Target", serial, "AA");
+  fs.mkdirSync(dir, { recursive: true });
+  const srcDir = path.join(SAMPLES, "OK", LIVE_KIT, "AA");
+  for (const prefix of STEP_FILES) {
+    const src = fs.readdirSync(srcDir).find(f => f.startsWith(`${prefix}_`));
+    const name = `${prefix}_${runId}.xls`;
+    fs.copyFileSync(path.join(srcDir, src), path.join(dir, `${name}.part`));
+    fs.renameSync(path.join(dir, `${name}.part`), path.join(dir, name));
+    await t.page.waitForTimeout(LIVE_FILE_GAP_MS);
+  }
+}
+
+MODULES.wall = async function wall(t) {
+  const p = t.page, app = t.app;
+  await t.card(titleCard(4, "All benches on one screen",
+    "Every bench laptop's MMARTE folder is watched from the server PC. The wall shows each bench's latest verdict; one click opens its graphs, the reasons and the full test register."), 7000);
+  await t.stage(4, "All benches", { withFolder: false });
+  await t.label("Wall · server PC and shop-floor TV");
+  await t.open("#/");
+  await t.say("The wall: all 8 bench laptops at a glance, made for the 60-inch TV on the shop floor.");
+  const tiles = app.locator(".bench-tile");
+  await t.glide(tiles.nth(0)); await t.spot(tiles.nth(0));
+  await t.say("Each tile shows the latest kit, its verdict, the time and today's OK / NOK count.");
+  await t.spot(tiles.nth(0), false);
+  const nokTile = app.locator(".bench-tile.nok").first();
+  if (await nokTile.count()) { await t.glide(nokTile); await t.spot(nokTile); await t.say("Red means the last gearbox on that bench failed."); await t.spot(nokTile, false); }
+  await t.glide(tiles.nth(7)); await t.spot(tiles.nth(7));
+  await t.say("A laptop that is switched off shows as Offline. Its history stays; it reconnects by itself.");
+  await t.spot(tiles.nth(7), false);
+
+  const live = tiles.nth(LIVE_BENCH - 1);
+  await t.glide(live); await t.spot(live);
+  await t.say(`A new gearbox starts on Bench ${LIVE_BENCH}. Watch its tile while MMARTE writes the seven logs.`, {
+    extraMs: 2000, during: () => liveKit(t, "94G35A0B9M2ASY0069587"),
+  });
+  await p.waitForTimeout(4000);
+  await t.say("Judged within seconds of the last file: no refresh, no one has to look at the Excel logs.");
+  await t.spot(live, false);
+  await t.hide();
+
+  await t.click(live);
+  await t.label(`Bench ${LIVE_BENCH} · click any tile`);
+  await p.waitForTimeout(1500);
+  await t.glide(app.locator(".kpis"));
+  await t.say("Bench page: today's tests, OK, NOK and yield, and the latest test with all seven steps.");
+  const trend = app.locator("svg.trend");
+  await t.center(trend); await t.spot(trend.locator("xpath=ancestor::section[1]"));
+  await t.say("The month graph: green OK, red NOK, with the count on every bar and every date below.");
+  await t.spot(trend.locator("xpath=ancestor::section[1]"), false);
+  for (const label of ["14 days", "12 months", "This month"]) {
+    await t.click(app.locator(".period-picker button", { hasText: label }));
+    await p.waitForTimeout(1600);
+  }
+  const pareto = app.locator(".pareto");
+  await t.glide(pareto); await t.spot(pareto.locator("xpath=ancestor::section[1]"));
+  await t.say("NOK by step shows where gearboxes fail. Here: step 4, the clutch sequence.");
+  await t.spot(pareto.locator("xpath=ancestor::section[1]"), false);
+  await t.hide();
+
+  const nokRows = app.locator("tr", { has: app.locator(".nok") }).locator("a");
+  const nokRow = (await nokRows.count()) ? nokRows.first() : app.locator("tr a").first();
+  await t.center(nokRow);
+  await t.click(nokRow);
+  await p.waitForTimeout(2500);
+  const why = app.locator(".card.why");
+  if (await why.count()) { await t.glide(why); await t.spot(why); await t.say("Why NOK: the step, the log file and the reading that went out of limit."); await t.spot(why, false); }
+  const chart = app.locator(".card.step .charts").first();
+  await t.center(chart);
+  await t.say("Each step's curves straight from the log, with the limits drawn in. A supervisor can override with a reason.");
+  await t.hide();
+
+  await t.open("#/runs");
+  await t.label("Test register · every test, all benches");
+  await t.say("The test register: every test of every bench, 50 per page, newest first.");
+  await t.click(app.locator(".chip-filter", { hasText: /^NOK$/ }));
+  await p.waitForTimeout(1200);
+  const step = app.locator('select[aria-label="Filter by failed step"]');
+  await t.glide(step);
+  await step.selectOption("4 Clutch sequence");
+  await t.say("Filter by bench, by result, by the step that failed, and by date.", { during: async () => {
+    await p.waitForTimeout(1600);
+    await t.click(app.locator(".chip-filter", { hasText: "Last 7 days" }));
+  } });
+  const next = app.locator(".pager-nav button", { hasText: "Next" }).first();
+  if (await next.isEnabled()) { await t.click(next); await p.waitForTimeout(1500); }
+  const exportLink = app.locator("a", { hasText: "Export to Excel" });
+  await t.glide(exportLink); await t.spot(exportLink);
+  await t.say("Export to Excel downloads exactly the filtered list, for the quality report.");
+  await t.spot(exportLink, false);
+  await t.hide();
+
+  await t.open("#/admin");
+  await t.label("Admin · benches and limits");
+  await p.waitForTimeout(1500);
+  const rows = app.locator(".bench-rows");
+  await t.glide(rows); await t.spot(rows);
+  await t.say("Admin: one row per bench laptop and its log folder, with live status and the number of kit folders.");
+  await t.spot(rows, false);
+  await t.say("Only this month's history is imported, so a new laptop is ready in minutes.");
+  await t.hide();
+
+  await t.card(endCard("All benches", [
+    "8 bench laptops watched from the server PC, each in its own thread",
+    "Wall for the TV: latest verdict, kit and today's count per bench",
+    "Bench page: month graph with daily counts, NOK by step, reasons and curves",
+    "Register with bench / result / failed step / date filters, paging and Excel export",
+    "Everything saved in the server's database; offline laptops keep their history",
+  ]), 9000);
+};
+
+const NAMES = { live: "1-Live-bench-monitoring", admin: "2-Admin-panel", marelli: "3-Marelli-kits-operator-supervisor",
+  wall: "4-All-benches-wall-tour" };
 
 async function record(name) {
   // window-size must match the frame, or Chrome's screencast leaves a grey band at the bottom
@@ -530,7 +650,7 @@ async function record(name) {
 
 const which = process.argv.slice(2);
 if (!which.length || which.some(w => !MODULES[w])) {
-  console.error("usage: node demo/record_demo.mjs live|admin|marelli [...]");
+  console.error("usage: node demo/record_demo.mjs live|admin|marelli|wall [...]");
   process.exit(2);
 }
 for (const name of which) await record(name);

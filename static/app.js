@@ -485,6 +485,24 @@ function toggleFullscreen() {
   else document.documentElement.requestFullscreen().catch(() => toast("Full screen is blocked by this browser", "nok"));
 }
 
+const RECHECK_WAIT_MS = 4000;   // laptops answer within a few seconds; an unreachable share times out later
+
+async function recheck(event) {
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.textContent = "Checking…";
+  try {
+    await api("/api/benches/recheck", { method: "POST" });
+    await new Promise((done) => setTimeout(done, RECHECK_WAIT_MS));
+    if (state.view) await state.view.refresh();
+  } catch (err) {
+    toast(err.message || "Check failed", "nok");
+  } finally {
+    button.disabled = false;
+    button.textContent = "Check connections";
+  }
+}
+
 function wallView() {
   async function refresh() {
     const { benches } = await api("/api/benches");
@@ -494,6 +512,7 @@ function wallView() {
       el("div", { class: "wall-head" }, [
         el("h1", { class: "page-title", text: "Benches" }),
         el("p", { class: "muted", text: `${online} of ${benches.length} connected` }),
+        el("button", { type: "button", class: "btn btn-secondary wall-recheck", text: "Check connections", onclick: recheck }),
         el("button", { type: "button", class: "btn btn-secondary", text: "Full screen", onclick: toggleFullscreen }),
       ]),
       el("ul", { class: "wall" }, benches.map(benchTile)),
