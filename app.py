@@ -234,6 +234,13 @@ def api_benches():
     return jsonify({"benches": out})
 
 
+@app.post("/api/benches/recheck")
+def api_recheck():
+    """Wall's "Check connections": every bench polls its folder now (harmless, so anyone may press it)."""
+    live.scan_now()
+    return jsonify({"ok": True})
+
+
 @app.get("/api/runs/<run_id>")
 def api_run(run_id):
     check_run_id(run_id)

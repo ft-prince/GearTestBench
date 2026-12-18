@@ -34,7 +34,8 @@ log = logging.getLogger("bench.live")
 
 KNOWN_PREFIXES = {prefix for _, prefix, _, _ in STEPS}
 READ_RETRIES = 3        # polls to retry a file that fails to read before judging it NOK
-OFFLINE_AFTER_SECONDS = 30   # a bench whose folder was not reached for this long shows as offline
+OFFLINE_AFTER_SECONDS = 60   # a bench whose folder was not reached for this long shows as offline; one failed poll
+                             # (a share that hiccups on the factory network) does not flip the wall to Offline
 OFFLINE_AFTER_POLLS = 5
 RECENT_SECONDS = 2 * 86400   # kit folders created/changed within this are re-read every poll
 REFRESH_EVERY_SECONDS = 10   # while importing history, dashboards refresh this often
@@ -130,9 +131,10 @@ class Bench:
         return db.run_key(self.id, timestamp)
 
     def is_online(self, now=None):
-        """Folder reached recently. A scan stuck on an unreachable share also counts as offline."""
+        """Folder reached within OFFLINE_AFTER_SECONDS. A scan stuck on an unreachable share also counts as offline;
+        a single failed poll does not (self.error is shown once the bench is offline)."""
         stale_after = max(OFFLINE_AFTER_SECONDS, OFFLINE_AFTER_POLLS * self.hub.poll_seconds)
-        return self.error is None and self.last_ok is not None and (now or time.time()) - self.last_ok < stale_after
+        return self.last_ok is not None and (now or time.time()) - self.last_ok < stale_after
 
     def run_files(self, timestamp):
         """Files of one run: from the last scan, else from its kit folder (the serial is stored as the QR code).

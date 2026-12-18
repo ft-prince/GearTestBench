@@ -491,3 +491,14 @@ def test_register_filters_by_date_range_and_failed_step(tmp_path, monkeypatch):
     assert {r["run_id"] for r in clutch["runs"]} == expected
     csv_text = client.get("/export.csv?from=1999-01-01&to=1999-01-31").get_data(as_text=True)
     assert len(csv_text.strip().splitlines()) == 1                                      # header only
+
+
+def test_one_failed_poll_does_not_flip_a_bench_to_offline(tmp_path, monkeypatch):
+    client = two_benches(tmp_path, monkeypatch)
+    bench = app.live.benches["1"]
+    folder, bench.log_dir = bench.log_dir, tmp_path / "share-hiccup"     # the share misses one poll
+    bench.scan(sweep=False)
+    assert bench.error and bench.is_online()                             # still Connected on the wall
+    assert not bench.is_online(now=bench.last_ok + live.OFFLINE_AFTER_SECONDS + 1)   # gone for a minute: Offline
+    bench.log_dir = folder
+    assert client.post("/api/benches/recheck").get_json() == {"ok": True}
