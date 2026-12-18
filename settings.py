@@ -50,14 +50,17 @@ class SettingsError(ValueError):
         self.field = field
 
 
-# First start without LOG_DIR: 8 bench laptops, MMARTE's folder on each; the admin renames LAPTOP-n to the real names.
-DEFAULT_BENCH_COUNT = 8
-DEFAULT_BENCH_DIR = r"\\LAPTOP-{n}\D$\Gear Box Test Bench\Target"
+# First start without LOG_DIR: the 8 Marelli bench laptops (in the order their names were sent), MMARTE's folder on
+# each. Admin can rename or change them.
+BENCH_PCS = ["INGUR01LMCVBX", "INGUR01LM8Z3R", "INGUR01LM3RDR", "INGUR01LM8Z3V",
+             "INGUR01LM3RDN", "INGUR01LM8Z3W", "INGUR01LM3RDL", "INGUR01LM3RDK"]
+DEFAULT_BENCH_DIR = r"\\{pc}\D$\Gear Box Test Bench\Target"
+PLACEHOLDER_DIR = r"\\LAPTOP-{n}\D$\Gear Box Test Bench\Target"   # what the previous version saved
 
 
 def default_benches():
-    return [{"id": str(n), "name": f"Bench {n}", "log_dir": DEFAULT_BENCH_DIR.format(n=n)}
-            for n in range(1, DEFAULT_BENCH_COUNT + 1)]
+    return [{"id": str(n), "name": f"Bench {n}", "log_dir": DEFAULT_BENCH_DIR.format(pc=pc)}
+            for n, pc in enumerate(BENCH_PCS, 1)]
 
 
 def load(log_dir=None):
@@ -67,7 +70,15 @@ def load(log_dir=None):
     values = {k: saved.get(k, DEFAULTS[k]) for k, *_ in FIELDS}
     benches = saved.get("benches") or (
         [{"id": "1", "name": "Bench 1", "log_dir": log_dir}] if log_dir else default_benches())
-    return {"benches": benches, "values": values}
+    return {"benches": [real_laptop(b) for b in benches], "values": values}
+
+
+def real_laptop(bench):
+    """A bench still on the old \\\\LAPTOP-n placeholder gets laptop n's real folder (n = 1..8)."""
+    for n, pc in enumerate(BENCH_PCS, 1):
+        if bench["log_dir"].lower() == PLACEHOLDER_DIR.format(n=n).lower():
+            return {**bench, "log_dir": DEFAULT_BENCH_DIR.format(pc=pc)}
+    return bench
 
 
 def limits(values):

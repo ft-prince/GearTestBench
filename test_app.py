@@ -435,8 +435,12 @@ def test_first_start_without_log_dir_has_8_default_benches(tmp_path, monkeypatch
     monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "bench.db"))
     benches = settings.load()["benches"]
     assert [b["name"] for b in benches] == [f"Bench {n}" for n in range(1, 9)]
-    assert benches[2]["log_dir"] == r"\\LAPTOP-3\D$\Gear Box Test Bench\Target"
+    assert benches[2]["log_dir"] == r"\\INGUR01LM3RDR\D$\Gear Box Test Bench\Target"
     assert settings.load("logs")["benches"] == [{"id": "1", "name": "Bench 1", "log_dir": "logs"}]
+    settings.save([{"id": "1", "name": "Bench 1", "log_dir": "logs"},          # saved by the previous version
+                   {"id": "2", "name": "Line B", "log_dir": r"\\LAPTOP-5\D$\Gear Box Test Bench\Target"}],
+                  settings.load()["values"])
+    assert [b["log_dir"] for b in settings.load()["benches"]] == ["logs", r"\\INGUR01LM3RDN\D$\Gear Box Test Bench\Target"]
 
 
 def test_attempt_folder_name_is_replaced_by_the_kit_serial(tmp_path, monkeypatch):
