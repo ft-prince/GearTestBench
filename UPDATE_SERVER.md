@@ -1,21 +1,34 @@
-# Updating the bench server (Windows)
+# Server commands (Windows, Command Prompt)
 
-Open **Command Prompt as administrator**: Start → type `cmd` → right-click → *Run as administrator*.
-Copy each block, paste it into the window and press Enter.
+Every block below is ready to copy: GitHub shows a copy button at the top right of each grey box.
+Paste into **Command Prompt** (Start → type `cmd`) and press Enter.
+
+## 0. Set the names once per window
+
+Many commands below use `%PC%` (the bench laptop's name) and `%SHARE%` (its log folder).
+Run this first in every new Command Prompt window, with the real laptop name instead of `LAPTOP-NAME`:
+
+```bat
+set PC=LAPTOP-NAME
+set SHARE=\\%PC%\D$\Gear Box Test Bench\Target
+```
 
 ## 1. Get the latest version and restart
 
-```bat
-cd /d C:\Renata\GearTestBench
+1. In the window where the app runs, press **Ctrl+C** (answer `Y` if asked) to stop it.
+2. In the VS Code terminal (PowerShell) in `C:\Renata\GearTestBench`:
+
+```powershell
 git pull
-.venv\Scripts\python.exe -m pip install -q -r requirements.txt
-C:\Renata\GearTestBench\nssm.exe restart GearTestBench
 ```
 
-Open http://127.0.0.1:8000/ to check it. Your benches, passwords and test history are kept (`bench.db` and `bench_config.bat` are not touched by `git pull`).
+3. In Command Prompt:
 
-If the Command Prompt says `'git' is not recognized`, run `git pull` in the VS Code terminal (PowerShell) in
-`C:\Renata\GearTestBench` instead, then the `nssm.exe restart` line above.
+```bat
+cd /d C:\Renata\GearTestBench && start_bench.bat
+```
+
+Your benches, passwords and test history are kept (`bench.db` and `bench_config.bat` are not touched by `git pull`).
 
 If `git pull` says *dubious ownership*, run this once, then `git pull` again:
 
@@ -23,57 +36,117 @@ If `git pull` says *dubious ownership*, run this once, then `git pull` again:
 git config --global --add safe.directory C:/Renata/GearTestBench
 ```
 
-## 2. Let the TV and the laptops open the dashboard (once)
+If `requirements.txt` changed in the update:
+
+```bat
+cd /d C:\Renata\GearTestBench && .venv\Scripts\python.exe -m pip install -q -r requirements.txt
+```
+
+## 2. Start automatically when Windows logs in (once)
+
+```bat
+cd /d C:\Renata\GearTestBench && start_bench.bat --autostart
+```
+
+Remove the autostart again:
+
+```bat
+schtasks /delete /tn "Renata Gear Test Monitoring" /f
+```
+
+## 3. Bench shows *Offline* but the folder opens in Explorer
+
+**a) Save the share login for the user that runs the app** (the Marelli person types the password; it is not shown):
+
+```bat
+cmdkey /add:%PC% /user:DOMAIN\username /pass
+```
+
+Check what is saved:
+
+```bat
+cmdkey /list
+```
+
+**b) Two copies of the app are running.** See who holds port 8000:
+
+```bat
+netstat -ano | findstr LISTENING | findstr :8000
+```
+
+Stop every copy (old service, old window), then start one again:
+
+```bat
+C:\Renata\GearTestBench\nssm.exe stop GearTestBench
+for /f "tokens=5" %p in ('netstat -ano ^| findstr LISTENING ^| findstr :8000') do taskkill /PID %p /F
+cd /d C:\Renata\GearTestBench && start_bench.bat
+```
+
+The `nssm` line says *service not installed* if the service was already removed; that is fine.
+
+## 4. Check a laptop's folder before adding it
+
+```bat
+ping %PC%
+dir "%SHARE%"
+```
+
+If it lists the kit-serial folders, put the `\\...` path in the bench's folder box in **Admin → Benches**, then **Save**.
+The row shows *Connected · N kits in folder* or *Offline · reason*.
+Use the `\\...` path, not a mapped drive letter (`Z:`).
+
+## 5. Count kit folders
+
+All kit folders:
+
+```bat
+dir "%SHARE%" /ad /b | find /c /v ""
+```
+
+Kit folders per day of one month (change `M` and `Y`):
+
+```bat
+set M=12
+set Y=2026
+for %d in (01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31) do @(echo %M%/%d & dir "%SHARE%" /ad | find /c "%M%/%d/%Y%")
+```
+
+Newest kit folders first (Space = next page, Q = quit):
+
+```bat
+dir "%SHARE%" /ad /o-d | more
+```
+
+## 6. Let the TV and the laptops open the dashboard (once)
 
 ```bat
 cd /d C:\Renata\GearTestBench
 powershell -NoProfile -Command "(Get-Content bench_config.bat) -replace 'HOST=127.0.0.1','HOST=0.0.0.0' | Set-Content bench_config.bat"
 netsh advfirewall firewall add rule name="Gear Test Monitoring" dir=in action=allow protocol=TCP localport=8000
-install_service.bat
 ```
 
-Then on the TV: `http://<server IP>:8000/` (the server's IP comes from `ipconfig`). Press **Full screen** on the wall.
+Then restart the app (section 1). On the TV: `http://<server IP>:8000/`. The server's IP:
 
-`install_service.bat` re-creates the service, so **do step 3 after it** every time you run it.
+```bat
+ipconfig | findstr IPv4
+```
 
-## 3. Let the service read the laptops' shared folders (once, and after every `install_service.bat`)
+Press **Full screen** on the wall.
 
-The service runs as SYSTEM by default, and SYSTEM cannot open other PCs' shares.
+## 7. Set each laptop's name in Admin
 
-1. Start → `services.msc` → **Renata Gear Test Monitoring** → right-click → *Properties*.
-2. **Log On** tab → *This account* → `DOMAIN\username` of a Windows account that can open the shares → type its password twice → OK.
-3. Right-click the service → **Restart**.
-
-## 4. Set each laptop's name in Admin
-
-The first start of this version (with no benches saved yet) creates **Bench 1 … Bench 8**, each watching
+The first start with no benches saved creates **Bench 1 … Bench 8**, each watching
 `\\LAPTOP-n\D$\Gear Box Test Bench\Target`. In **Admin → Benches** replace `LAPTOP-1` … `LAPTOP-8` with the real
-laptop names (e.g. the one `ping` finds), then **Save**. Remove rows you don't need.
+laptop names, then **Save**. Remove rows you don't need. Do section 3a once per laptop.
 
-The first time a laptop connects, its older tests are imported in the background a few at a time; new tests
+Older tests are imported in the background (the bench page shows *importing history N / total*); new tests
 show on the wall straight away.
 
-## 5. Check a laptop's folder before adding it
+## 8. Errors
 
-Test from the server first (use the real laptop name):
+The app prints its messages in the window where `start_bench.bat` runs; scroll up there.
+(Only the old Windows service wrote `logs\server.log`.)
 
-```bat
-dir "\\LAPTOP-NAME\D$\Gear Box Test Bench\Target"
-```
+---
 
-If it lists the kit-serial folders, that path goes in the bench's folder box in **Admin → Benches**. After **Save** the row shows *Connected · N kits in folder* or *Offline · reason*.
-Use the `\\...` path, not a mapped drive letter (`Z:`): the service cannot see mapped drives.
-
-## Service commands
-
-```bat
-C:\Renata\GearTestBench\nssm.exe restart GearTestBench
-```
-
-```bat
-C:\Renata\GearTestBench\nssm.exe status GearTestBench
-```
-
-```bat
-type C:\Renata\GearTestBench\logs\server.log
-```
+*New commands are added to this file. Get them with `git pull`, or open this page on GitHub.*
