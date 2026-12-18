@@ -112,7 +112,13 @@ All kit folders:
 dir "%SHARE%" /ad /b | find /c /v ""
 ```
 
-Kit folders per day of one month (change `M` and `Y`):
+Bench 1, kit folders per day in December 2026 (ready to paste, no `set` needed):
+
+```bat
+for %d in (01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31) do @(echo 12/%d & dir "\\INGUR01LMCVBX\D$\Gear Box Test Bench\Target" /ad | find /c "12/%d/2026")
+```
+
+Any laptop, any month (run section 0 first; type `%SHARE%` exactly like that, it is filled in by `set SHARE=`; change `M` and `Y`):
 
 ```bat
 set M=12
