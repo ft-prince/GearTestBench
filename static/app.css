@@ -458,6 +458,15 @@ tr.flash { animation: rowflash 1.2s ease-out 3; }
   font-size: clamp(.85rem, .9vw, 1.2rem); background: rgba(255, 255, 255, .92); color: var(--heading); }
 .conn .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); }
 .conn.off .dot { background: var(--nok); }
+.run-pill { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; padding: 4px 12px; border-radius: 999px;
+  font-weight: 700; font-size: clamp(.9rem, 1vw, 1.3rem); background: rgba(0, 0, 0, .22); color: #fff; }
+.run-pill .dot { width: 11px; height: 11px; border-radius: 50%; background: #d7d9dd; }
+.run-pill.running .dot { background: #ffd34d; animation: blink 1.2s infinite; }
+.bench-title .run-pill, .bench-tile.idle .run-pill { background: var(--border); color: var(--heading); }
+.bench-title .run-pill .dot { background: var(--muted-aa); }
+.bench-title .run-pill.running .dot { background: #d89a00; }
+@keyframes blink { 50% { opacity: .25; } }
+@media (prefers-reduced-motion: reduce) { .run-pill.running .dot { animation: none; } }
 .bench-pick { font: inherit; padding: 8px 10px; border: 1px solid #cfd3da; border-radius: 6px; background: #fff; }
 .date-pick { font: inherit; padding: 7px 8px; border: 1px solid #cfd3da; border-radius: 6px; background: #fff; }
 .date-field { display: inline-flex; align-items: center; gap: 6px; color: var(--muted-aa); }

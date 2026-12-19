@@ -502,3 +502,8 @@ def test_one_failed_poll_does_not_flip_a_bench_to_offline(tmp_path, monkeypatch)
     assert not bench.is_online(now=bench.last_ok + live.OFFLINE_AFTER_SECONDS + 1)   # gone for a minute: Offline
     bench.log_dir = folder
     assert client.post("/api/benches/recheck").get_json() == {"ok": True}
+
+
+def test_wall_lists_benches_by_name_number():
+    names = ["Bench 8", "Bench 10", "Bench 2", "bench 1", "Line B"]
+    assert sorted(names, key=app.bench_order) == ["bench 1", "Bench 2", "Bench 8", "Bench 10", "Line B"]

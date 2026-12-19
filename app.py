@@ -231,7 +231,12 @@ def api_benches():
         t = db.counts_by_day(today, b.id).get(today, {})
         item["today"] = {"ok": t.get("OK", 0), "nok": t.get("NOK", 0), "incomplete": t.get("INCOMPLETE", 0)}
         out.append(item)
-    return jsonify({"benches": out})
+    return jsonify({"benches": sorted(out, key=lambda b: bench_order(b["name"]))})
+
+
+def bench_order(name):
+    """Bench 2 before Bench 10: numbers in the name compare as numbers."""
+    return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", name)]
 
 
 @app.post("/api/benches/recheck")

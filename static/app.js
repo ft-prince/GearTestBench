@@ -394,6 +394,7 @@ function benchTitle(summary, benchId) {
     el("a", { class: "back", href: "#/" }, [icon("left"), " All benches"]),
     el("h1", { class: "page-title", text: name }),
     summary.bench ? connPill(summary.bench.online) : null,
+    summary.bench ? runPill(summary.bench.online, summary.latest) : null,
     summary.bench && summary.bench.importing ? importNote(summary.bench.importing) : null,
   ]);
 }
@@ -450,6 +451,24 @@ function connPill(online) {
   ]);
 }
 
+function lastTestTime(recorded) {          // "18-12-2026 14:28:37" -> "14:28" today, else "18-12 14:28"
+  const today = new Date().toLocaleDateString("en-GB").replaceAll("/", "-");
+  const time = recorded.slice(11, 16);
+  return recorded.startsWith(today) ? time : `${recorded.slice(0, 5)} ${time}`;
+}
+
+/* Running = a test is in progress on that bench (its logs are still arriving); Not running = idle. */
+function runPill(online, latest) {
+  if (!online) return null;
+  const running = latest && latest.result === "INCOMPLETE";
+  const text = running
+    ? `Running · step ${Math.min(latest.files_present + 1, latest.files_total)} of ${latest.files_total}`
+    : `Not running${latest ? ` · last test ${lastTestTime(latest.recorded)}` : ""}`;
+  return el("span", { class: `run-pill ${running ? "running" : "stopped"}` }, [
+    el("span", { class: "dot", "aria-hidden": "true" }), text,
+  ]);
+}
+
 function tileCounts(today) {
   if (!today) return null;
   return el("p", { class: "tile-counts" }, [
@@ -470,6 +489,7 @@ function benchTile(bench) {
     "aria-label": `${bench.name}: ${bench.online ? "connected" : "offline"}, ${run ? `latest test ${word}` : "no tests yet"}`,
   }, [
     el("div", { class: "tile-head" }, [el("span", { class: "tile-name", text: bench.name }), connPill(bench.online)]),
+    runPill(bench.online, run),
     el("div", { class: "tile-verdict" }, [s ? icon(s.icon) : null, el("span", { text: word })]),
     el("dl", { class: "tile-meta" }, [
       el("dt", { text: "Kit" }), el("dd", { class: "qr-code", text: (run && run.qr) || "—" }),
