@@ -153,6 +153,35 @@ ipconfig | findstr IPv4
 
 Press **Full screen** on the wall.
 
+### Show each bench's result on its own laptop (once per laptop)
+
+Run this same command on **each bench laptop**. It opens that laptop's bench by the laptop's own Windows name and
+adds it to Windows startup. Paste it as it is, nothing to change:
+
+```bat
+(echo start "" msedge --app="http://INGUR01LM8Z3R:8000/#/bench/%COMPUTERNAME%")> "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\bench_screen.bat" && "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\bench_screen.bat"
+```
+
+The screen shows a big **Testing…**, then **OK** or **NOK** when the test ends. No sign-in needed. Place the window
+beside MMARTE so the operator sees both. If the page does not open, check from the laptop:
+
+```bat
+curl http://INGUR01LM8Z3R:8000/api/session
+```
+
+To stop it opening at logon:
+
+```bat
+del "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\bench_screen.bat"
+```
+
+### Who sees what
+
+- **Without sign-in:** the wall (Running / Pass / Fail / Waiting) and each bench's big OK / NOK.
+- **Supervisor sign-in** (top right, `SUPERVISOR_PASSWORD` in `bench_config.bat`): reasons, failed steps, charts, graphs,
+  test register, Excel export, overrides.
+- Press **Sign out** on a shared screen when finished.
+
 ## 7. Set each laptop's name in Admin
 
 The first start with no benches saved creates **Bench 1 … Bench 8**, each watching

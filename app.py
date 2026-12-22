@@ -4,7 +4,7 @@ Usage:  LOG_DIR="D:\\Gear Box Test Bench\\SOP_Recordings" python app.py
         then open http://127.0.0.1:8000
 Env:    LOG_DIR (one bench watching this folder until benches are saved in Admin; unset: 8 default benches), DB_PATH (default bench.db),
         ADMIN_PASSWORD (required for admin from other PCs; unset = admin only on this PC), SECRET_KEY,
-        SUPERVISOR_PASSWORD (supervisor login: result overrides; viewing is open to everyone),
+        SUPERVISOR_PASSWORD (supervisor login: reasons, steps, charts, register, exports, overrides),
         HOST (default 127.0.0.1; 0.0.0.0 to serve the shop-floor LAN), PORT (default 8000)
 """
 import csv
@@ -127,6 +127,14 @@ def supervisor_required(view):
     return wrapper
 
 
+def for_viewer(run):
+    """Without sign-in only the verdict is shown (Marelli, 22 Dec 2026): no reasons, steps, header or override note."""
+    if run is None or is_supervisor():
+        return run
+    shown = ("run_id", "bench", "bench_name", "qr", "result", "recorded", "recorded_iso", "files_present", "files_total")
+    return {k: run[k] for k in shown}
+
+
 # ---------- pages ----------
 @app.get("/")
 def index():
@@ -153,11 +161,15 @@ def list_filters():
 
 
 def bench_arg():
-    """?bench=<id> filter: '' = all benches; an unknown id is a 404."""
-    bench_id = request.args.get("bench", "")
-    if bench_id and bench_id not in live.benches:
-        abort(404)
-    return bench_id
+    """?bench=<id or laptop name> filter: '' = all benches; an unknown one is a 404."""
+    wanted = request.args.get("bench", "")
+    if not wanted or wanted in live.benches:
+        return wanted
+    share = f"\\\\{wanted}\\".lower()       # \\LAPTOP\... : each laptop opens its own bench by its Windows name
+    for bench in live.benches.values():
+        if str(bench.log_dir).lower().startswith(share):
+            return bench.id
+    abort(404)
 
 
 @app.get("/api/summary")
@@ -168,6 +180,8 @@ def api_summary():
     latest = db.find(limit=1, bench=bench_id)
     about = {"bench": {"id": bench.id, "name": bench.name, "online": bench.is_online(),
                        "importing": bench.importing}} if bench else {}
+    if not is_supervisor():      # operator screen: this bench's verdict only
+        return jsonify({**about, "error": err, "latest": for_viewer(summary(latest[0])) if latest else None})
     days = request.args.get("days", TREND_DAYS, type=int)
     days = days if days in PERIODS else TREND_DAYS
     today = datetime.date.today()
@@ -209,6 +223,7 @@ def trend(by_day, first, today, unit):
 
 
 @app.get("/api/runs")
+@supervisor_required
 def api_runs():
     limit = max(1, min(request.args.get("limit", MAX_LIST, type=int) or MAX_LIST, MAX_LIST))
     offset = max(0, request.args.get("offset", 0, type=int) or 0)
@@ -227,7 +242,7 @@ def api_benches():
     for b in live.benches.values():
         latest = db.find(limit=1, bench=b.id)
         item = {"id": b.id, "name": b.name, "online": b.is_online(), "error": b.error, "last_scan": b.last_scan,
-                "latest": (summary(latest[0])) if latest else None}
+                "latest": for_viewer(summary(latest[0])) if latest else None}
         t = db.counts_by_day(today, b.id).get(today, {})
         item["today"] = {"ok": t.get("OK", 0), "nok": t.get("NOK", 0), "incomplete": t.get("INCOMPLETE", 0)}
         out.append(item)
@@ -247,13 +262,15 @@ def api_recheck():
 
 
 @app.get("/api/runs/<run_id>")
+@supervisor_required
 def api_run(run_id):
     check_run_id(run_id)
-    d = (run_detail(run_id))
+    d = run_detail(run_id)
     return jsonify(d) if d else error(f"Run {run_id} not found", 404)
 
 
 @app.post("/api/runs/<run_id>/qr")
+@supervisor_required
 def api_set_qr(run_id):
     check_run_id(run_id)
     if db.get(run_id) is None and not live.run_files(run_id):
@@ -266,7 +283,7 @@ def api_set_qr(run_id):
     except ValueError as exc:
         return error(str(exc), 400)
     live.publish({"run_id": run_id, "result": summary(db.get(run_id))["result"]})
-    return jsonify((summary(db.get(run_id))))
+    return jsonify(summary(db.get(run_id)))
 
 
 _streams = threading.BoundedSemaphore(MAX_STREAMS)
@@ -451,6 +468,7 @@ def admin_scan():
 
 # ---------- exports ----------
 @app.get("/run/<run_id>/report.html")
+@supervisor_required
 def download_report(run_id):
     check_run_id(run_id)
     d = run_detail(run_id)
@@ -476,6 +494,7 @@ def safe_cell(value):
 
 
 @app.get("/export.csv")
+@supervisor_required
 def export_csv():
     out = io.StringIO()
     w = csv.writer(out)

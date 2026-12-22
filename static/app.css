@@ -86,7 +86,8 @@ code { font-family: Consolas, "SF Mono", Menlo, monospace; font-size: .92em; }
 .nav a:hover { background: var(--page); color: var(--heading); }
 .nav a[aria-current="page"] { background: var(--brand-strong); color: #fff; }
 .nav a[aria-current="page"]:hover { background: var(--brand-strong-hover); color: #fff; }
-.nav .nav-admin { margin-left: auto; }
+.nav a[hidden] { display: none; }
+.nav #nav-login { margin-left: auto; }
 .nav .nav-admin { display: inline-flex; align-items: center; gap: 6px; }
 
 .live-pill {
@@ -428,7 +429,7 @@ tr.flash { animation: rowflash 1.2s ease-out 3; }
 .wall { list-style: none; margin: 0; padding: 0; display: grid; gap: 18px;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr)); }
 @media (min-width: 1400px) {
-  .wall { grid-template-columns: repeat(4, 1fr); }
+  .wall { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .bench-tile { min-height: calc((100vh - 230px) / 2); }
 }
 .bench-tile { display: flex; flex-direction: column; gap: 14px; height: 100%; padding: 22px 24px; border-radius: 14px;
@@ -445,7 +446,7 @@ tr.flash { animation: rowflash 1.2s ease-out 3; }
 .tile-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .tile-name { font-size: clamp(1.3rem, 1.8vw, 2.4rem); font-weight: 800; }
 .tile-verdict { display: flex; align-items: center; gap: .25em; margin: auto 0; font-weight: 800; line-height: 1;
-  font-size: clamp(2.6rem, 4.6vw, 7rem); }
+  font-size: clamp(2.2rem, 3.4vw, 5.4rem); }
 .tile-verdict .icon { width: .8em; height: .8em; }
 .bench-tile.idle .tile-verdict, .bench-tile.offline .tile-verdict { font-size: clamp(1.6rem, 2.4vw, 3.4rem); }
 .tile-meta { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 0; font-size: clamp(1rem, 1.1vw, 1.5rem); }

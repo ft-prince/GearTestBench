@@ -33,7 +33,7 @@ const state = {
   supervisorLogin: false, // server has a supervisor/admin password
 };
 
-/* Everyone sees every page; only result overrides (and Admin) need a sign-in. */
+/* Without sign-in: the wall and each bench's big verdict. Everything else needs a supervisor (enforced by the server). */
 function isSupervisor() {
   return state.role === "supervisor" || state.role === "admin";
 }
@@ -411,7 +411,57 @@ function benchMissing() {
   return null;
 }
 
+/* The bench laptop's screen: one big verdict for the kit on the bench, readable from a distance. */
+const VERDICT = {
+  OK: ["OK", "Test passed"], NOK: ["NOK", "Test failed. Call the supervisor for details."],
+  INCOMPLETE: ["Testing…", "Test running"],
+};
+
+function operatorView(benchId) {
+  async function refresh() {
+    let summary;
+    try {
+      summary = await api(`/api/summary?${benchQuery(benchId)}`);
+    } catch (err) {
+      if (err.status === 404) return benchMissing();
+      throw err;
+    }
+    const run = summary.latest;
+    if (!run) {
+      setView(benchTitle(summary, benchId), el("section", { class: "card operator-screen pending" },
+        el("p", { class: "operator-wait", text: "Waiting for the first test…" })));
+      return summary.error || null;
+    }
+    noteResult(run.run_id, run.result);
+    const s = statusOf(run.result);
+    const [word, note] = VERDICT[run.result] || VERDICT.INCOMPLETE;
+    setView(benchTitle(summary, benchId), el("section", {
+      class: `card operator-screen ${s.cls}${flashClass(run.run_id)}`, role: "status", "aria-live": "polite",
+    }, [
+      el("div", { class: "operator-verdict" }, [icon(s.icon), el("span", { text: word })]),
+      el("p", { class: "operator-wait", text: note }),
+      el("dl", { class: "operator-meta" }, [
+        el("dt", { text: "Kit serial" }), el("dd", { class: "qr-code", text: run.qr || "—" }),
+        el("dt", { text: "Test started" }), el("dd", { text: run.recorded || "—" }),
+      ]),
+    ]));
+    return summary.error || null;
+  }
+  return { name: "bench", refresh };
+}
+
+function supervisorOnly(name, title) {
+  async function refresh() {
+    setView(el("h1", { class: "page-title", text: title }),
+      card("Supervisor sign-in needed", el("p", {}, [
+        "Test details are for supervisors. ", el("a", { href: "#/login", text: "Sign in" }),
+      ])));
+  }
+  return { name, refresh };
+}
+
 function dashboardView(benchId) {
+  if (!isSupervisor()) return operatorView(benchId);
   async function refresh() {
     let summary, list;
     try {
@@ -425,7 +475,7 @@ function dashboardView(benchId) {
     if (summary.latest) noteResult(summary.latest.run_id, summary.latest.result);
     list.runs.forEach((r) => noteResult(r.run_id, r.result));
     updateScanMeta(summary);
-    state.register = { ...state.register, bench: benchId, page: 0 };   // "Open test register" lands on this bench
+    state.register = { ...state.register, bench: summary.bench.id, page: 0 };   // "Open test register" lands on this bench
     setView(
       benchTitle(summary, benchId),
       renderKpis(summary.today),
@@ -457,13 +507,13 @@ function lastTestTime(recorded) {          // "18-12-2026 14:28:37" -> "14:28" t
   return recorded.startsWith(today) ? time : `${recorded.slice(0, 5)} ${time}`;
 }
 
-/* Running = a test is in progress on that bench (its logs are still arriving); Not running = idle. */
+/* Running = a test is in progress on that bench (its logs are still arriving); Waiting = idle, ready for the next kit. */
 function runPill(online, latest) {
   if (!online) return null;
   const running = latest && latest.result === "INCOMPLETE";
   const text = running
     ? `Running · step ${Math.min(latest.files_present + 1, latest.files_total)} of ${latest.files_total}`
-    : `Not running${latest ? ` · last test ${lastTestTime(latest.recorded)}` : ""}`;
+    : `Waiting${latest ? ` · last test ${lastTestTime(latest.recorded)}` : ""}`;
   return el("span", { class: `run-pill ${running ? "running" : "stopped"}` }, [
     el("span", { class: "dot", "aria-hidden": "true" }), text,
   ]);
@@ -472,8 +522,8 @@ function runPill(online, latest) {
 function tileCounts(today) {
   if (!today) return null;
   return el("p", { class: "tile-counts" }, [
-    el("span", { class: "tile-count ok", text: `${today.ok} OK` }),
-    el("span", { class: "tile-count nok", text: `${today.nok} NOK` }),
+    el("span", { class: "tile-count ok", text: `${today.ok} Pass` }),
+    el("span", { class: "tile-count nok", text: `${today.nok} Fail` }),
     el("span", { text: "today" }),
   ]);
 }
@@ -482,7 +532,7 @@ function benchTile(bench) {
   const run = bench.latest;
   if (run) noteResult(run.run_id, run.result);
   const s = run ? statusOf(run.result) : null;
-  const word = !run ? "No tests yet" : { OK: "OK", NOK: "NOK" }[run.result] || "Testing…";
+  const word = !run ? "Waiting" : { OK: "Pass", NOK: "Fail" }[run.result] || "Running";   // Marelli's words
   const cls = !bench.online ? "offline" : run ? s.cls : "idle";
   return el("li", {}, el("a", {
     class: `bench-tile ${cls}${run ? flashClass(run.run_id) : ""}`, href: `#/bench/${encodeURIComponent(bench.id)}`,
@@ -563,6 +613,7 @@ function dateRanges() {
 }
 
 function registerView() {
+  if (!isSupervisor()) return supervisorOnly("runs", "Test register");
   const reg = state.register;
   const results = el("div", { class: "register-results", "aria-live": "polite" });
   const exportLink = el("a", { class: "btn btn-secondary", text: "Export to Excel (CSV)" });
@@ -806,6 +857,7 @@ function overrideForm(run, onSaved) {
 }
 
 function detailView(runId) {
+  if (!isSupervisor()) return supervisorOnly("run", "Test details");
   const parts = {
     banner: el("div"), meta: el("div"), why: el("div"), steps: el("div", { class: "steps" }), form: null,
     override: el("div"), ovKey: "",
@@ -827,7 +879,7 @@ function detailView(runId) {
     ]));
     parts.meta.replaceChildren(card("Test header", headerMeta(run.header)));
     const ovKey = JSON.stringify([run.override, run.judged]);
-    if (isSupervisor() && ovKey !== parts.ovKey && (run.judged === "OK" || run.judged === "NOK")) {
+    if (ovKey !== parts.ovKey && (run.judged === "OK" || run.judged === "NOK")) {
       parts.ovKey = ovKey;
       parts.override.replaceChildren(card("Supervisor override", overrideForm(run, () => guarded(refresh))));
     }
@@ -875,6 +927,9 @@ async function loadSession() {
   } catch (err) {
     state.role = "operator";
   }
+  document.querySelector('.nav a[data-route="runs"]').hidden = !isSupervisor();
+  document.getElementById("scan-meta").hidden = !isSupervisor();
+  document.getElementById("nav-login").textContent = isSupervisor() ? "Sign out" : "Supervisor sign-in";
 }
 
 function loginView() {
@@ -901,7 +956,7 @@ function loginView() {
       try {
         await sendJson("/api/login", "POST", { password: input.value });
         await loadSession();
-        toast("Signed in: step details and overrides are visible");
+        toast("Signed in: test details are visible");
         history.length > 1 ? history.back() : (location.hash = "#/");
       } catch (err) {
         setMessage(message, "nok", err.message);

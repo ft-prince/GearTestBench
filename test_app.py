@@ -190,7 +190,7 @@ def test_changing_limit_rejudges_runs(tmp_path, monkeypatch):
     assert resp.status_code == 200
     app.live.scan()
     assert db.get(KEY)["result"] == "OK"
-    assert client.get(f"/api/runs/{KEY}").get_json()["result"] == "OK"
+    assert as_supervisor(client).get(f"/api/runs/{KEY}").get_json()["result"] == "OK"
     assert settings.load("x")["values"]["pressure_dip_max_ms"] == 300
 
 
@@ -272,18 +272,24 @@ def test_typed_qr_is_not_overwritten_by_folder_serial(tmp_path, monkeypatch):
     assert db.get(run_id)["qr"] == "TYPED-1"
 
 
-def test_anyone_can_view_but_only_a_supervisor_overrides(tmp_path, monkeypatch):
+VERDICT_ONLY = {"run_id", "bench", "bench_name", "qr", "result", "recorded", "recorded_iso", "files_present", "files_total"}
+
+
+def test_without_sign_in_only_the_verdict_is_visible(tmp_path, monkeypatch):
     _, client = setup(tmp_path, monkeypatch, role="operator")
     app.live.scan()
-    assert client.get("/api/runs").status_code == 200
-    detail = client.get(f"/api/runs/{KEY}").get_json()
-    assert detail["result"] == "NOK" and detail["steps"] and detail["reasons"]
-    s = client.get("/api/summary").get_json()
-    assert {"today", "daily", "nok_by_step", "latest"} <= set(s)
-    assert client.get(f"/run/{KEY}/report.html").status_code == 200
-    assert client.get("/export.csv").status_code == 200
-    assert client.post(f"/api/runs/{KEY}/qr", json={"qr": "GB-1"}).status_code == 200
+    s = client.get("/api/summary?bench=1").get_json()
+    assert set(s) == {"bench", "error", "latest"}
+    assert s["latest"]["result"] == "NOK" and set(s["latest"]) == VERDICT_ONLY
+    assert set(client.get("/api/benches").get_json()["benches"][0]["latest"]) == VERDICT_ONLY
+    for url in ("/api/runs", f"/api/runs/{KEY}", f"/run/{KEY}/report.html", "/export.csv"):
+        assert client.get(url).status_code == 401, url
+    assert client.post(f"/api/runs/{KEY}/qr", json={"qr": "GB-1"}).status_code == 401
     assert client.post(f"/api/runs/{KEY}/override", json={"result": "OK", "by": "x", "reason": "y"}).status_code == 401
+    as_supervisor(client)
+    for url in ("/api/runs", f"/api/runs/{KEY}", f"/run/{KEY}/report.html", "/export.csv"):
+        assert client.get(url).status_code == 200, url
+    assert "daily" in client.get("/api/summary?bench=1").get_json()
 
 
 def test_supervisor_login(tmp_path, monkeypatch):
@@ -507,3 +513,13 @@ def test_one_failed_poll_does_not_flip_a_bench_to_offline(tmp_path, monkeypatch)
 def test_wall_lists_benches_by_name_number():
     names = ["Bench 8", "Bench 10", "Bench 2", "bench 1", "Line B"]
     assert sorted(names, key=app.bench_order) == ["bench 1", "Bench 2", "Bench 8", "Bench 10", "Line B"]
+
+
+def test_bench_opens_by_its_laptop_name(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "bench.db"))
+    monkeypatch.setattr(app, "live", live.Live([
+        {"id": "1", "name": "Bench 8", "log_dir": r"\\PC-10\D$\Target"}, {"id": "2", "name": "Bench 2", "log_dir": r"\\PC-1\D$\Target"}]))
+    client = app.app.test_client()
+    assert client.get("/api/summary?bench=pc-1").get_json()["bench"]["id"] == "2"
+    assert client.get("/api/summary?bench=PC-10").get_json()["bench"]["name"] == "Bench 8"
+    assert client.get("/api/summary?bench=PC-9").status_code == 404
