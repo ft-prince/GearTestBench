@@ -523,3 +523,24 @@ def test_bench_opens_by_its_laptop_name(tmp_path, monkeypatch):
     assert client.get("/api/summary?bench=pc-1").get_json()["bench"]["id"] == "2"
     assert client.get("/api/summary?bench=PC-10").get_json()["bench"]["name"] == "Bench 8"
     assert client.get("/api/summary?bench=PC-9").status_code == 404
+
+
+def test_pdi_allows_a_kit_only_when_its_newest_test_is_ok(tmp_path, monkeypatch):
+    monkeypatch.setattr(db, "DB_PATH", str(tmp_path / "bench.db"))
+    client = app.app.test_client()                                  # PDI needs no sign-in
+
+    def test_of(run_id, result):
+        db.record(run_id, result, ["secret reason"], [], 7)
+        db.set_qr(run_id, "KIT-1")
+        return client.get("/api/pdi?kit=%20kit-1%20").get_json()
+
+    assert test_of("20261201_080000-1", "NOK")["allowed"] is False
+    retest = test_of("20261201_090000-2", "OK")                     # retest on another bench
+    assert retest["allowed"] is True and set(retest) == {"kit", "allowed", "result", "bench_name", "recorded"}
+    assert test_of("20261201_100000-1", "INCOMPLETE")["allowed"] is False
+    assert test_of("20261201_100000-1", "NOK")["allowed"] is False
+    db.set_override("20261201_100000-1", "OK", "Supervisor", "retest fine")
+    assert client.get("/api/pdi?kit=KIT-1").get_json()["allowed"] is True
+    for part in ("KIT", "KIT-10", "KIT-_", "%25"):                  # whole serial only, never a partial match
+        assert client.get(f"/api/pdi?kit={part}").get_json() == {"kit": part.replace("%25", "%"), "allowed": False, "result": None}
+    assert client.get("/api/pdi?kit=").status_code == 400

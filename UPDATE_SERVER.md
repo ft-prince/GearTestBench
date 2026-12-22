@@ -175,9 +175,23 @@ To stop it opening at logon:
 del "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\bench_screen.bat"
 ```
 
+### PDI station
+
+On each PDI PC open `http://INGUR01LM8Z3R:8000/#/pdi` (or press **PDI check** in the top bar). Scan the kit serial
+number. The scanner must send Enter after the code, else press **Check**.
+
+- **ALLOWED**: the kit's newest bench test is OK.
+- **NOT ALLOWED**: the newest test is NOK, still running, or no test is found for that serial.
+
+To open it at every logon, run this once on the PDI PC:
+
+```bat
+(echo start "" msedge --app="http://INGUR01LM8Z3R:8000/#/pdi")> "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\pdi_screen.bat" && "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\pdi_screen.bat"
+```
+
 ### Who sees what
 
-- **Without sign-in:** the wall (Running / Pass / Fail / Waiting) and each bench's big OK / NOK.
+- **Without sign-in:** the wall (Running / Pass / Fail / Waiting), each bench's big OK / NOK, and the PDI check.
 - **Supervisor sign-in** (top right, `SUPERVISOR_PASSWORD` in `bench_config.bat`): reasons, failed steps, charts, graphs,
   test register, Excel export, overrides.
 - Press **Sign out** on a shared screen when finished.

@@ -917,6 +917,59 @@ function detailView(runId) {
   return { name: "run", refresh };
 }
 
+/* ---------- PDI: scan a kit, see whether it may go ahead ---------- */
+
+const PDI_BLOCKED = {
+  NOK: "Bench test failed. Do not start PDI.",
+  INCOMPLETE: "Bench test is still running. Wait for the result.",
+  none: "No bench test found for this serial. Check the scan.",
+};
+
+function pdiResult(check) {
+  const s = check.allowed ? STATUS.OK : check.result === "INCOMPLETE" ? STATUS.INCOMPLETE : STATUS.NOK;
+  return el("section", { class: `card operator-screen pdi ${s.cls}` }, [
+    el("div", { class: "operator-verdict" }, [icon(s.icon), el("span", { text: check.allowed ? "ALLOWED" : "NOT ALLOWED" })]),
+    el("p", { class: "operator-wait", text: check.allowed ? "Bench test OK. PDI can start." : PDI_BLOCKED[check.result || "none"] }),
+    el("dl", { class: "operator-meta" }, [["Kit serial", check.kit], ["Tested on", check.bench_name], ["Test started", check.recorded]]
+      .filter(([, value]) => value).flatMap(([label, value]) => [el("dt", { text: label }), el("dd", { text: value })])),
+  ]);
+}
+
+function pdiView() {
+  let kit = "";          // the kit on screen; live updates check it again
+  const input = el("input", { id: "pdi-kit", maxlength: "100", autocomplete: "off", spellcheck: "false" });
+  const result = el("div", { role: "status", "aria-live": "assertive" });
+  const show = (...nodes) => result.replaceChildren(...nodes);
+  input.addEventListener("input", () => { kit = ""; show(); });   // never leave the previous kit's verdict next to a new scan
+
+  async function refresh() {
+    if (!kit) return;
+    const asked = kit;
+    try {
+      const check = await api(`/api/pdi?kit=${encodeURIComponent(asked)}`);
+      if (asked === kit) show(pdiResult(check));
+    } catch (err) {
+      if (asked === kit) show();      // no answer from the server = no verdict
+      throw err;
+    }
+  }
+  function submit(event) {
+    event.preventDefault();
+    kit = input.value.trim();
+    input.value = "";                 // ready for the next scan
+    input.focus();
+    show();
+    guarded(refresh);
+  }
+  setView(el("h1", { class: "page-title", text: "PDI check" }),
+    card("Scan the kit serial number", el("form", { class: "pdi-form", onsubmit: submit }, [
+      el("label", { for: "pdi-kit", text: "Kit serial number" }),
+      el("div", { class: "qr-row" }, [input, el("button", { type: "submit", class: "btn btn-primary", text: "Check" })]),
+    ])), result);
+  input.focus();
+  return { name: "pdi", refresh };
+}
+
 /* ---------- supervisor sign-in ---------- */
 
 async function loadSession() {
@@ -985,6 +1038,7 @@ function route() {
   if (hash.startsWith("/runs")) return registerView();
   if (hash.startsWith("/admin")) return adminView();
   if (hash.startsWith("/login")) return loginView();
+  if (hash.startsWith("/pdi")) return pdiView();
   return wallView();
 }
 

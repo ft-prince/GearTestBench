@@ -414,6 +414,9 @@ tr.flash { animation: rowflash 1.2s ease-out 3; }
 .operator-screen.ok .operator-verdict { color: var(--ok, #1e8e4e); }
 .operator-screen.nok .operator-verdict { color: var(--nok, #c62828); }
 .operator-screen.pending .operator-verdict { color: #b7791f; font-size: clamp(3rem, 9vw, 7rem); }
+.operator-screen.pdi .operator-verdict { font-size: clamp(2.6rem, 8vw, 6.5rem); }
+.pdi-form label { display: block; margin-bottom: 6px; font-weight: 600; }
+.pdi-form input { flex: 1; min-width: 0; font: inherit; font-size: 1.5rem; padding: 10px 12px; border: 1px solid #cfd3da; border-radius: 6px; }
 .operator-meta { display: grid; grid-template-columns: auto auto; justify-content: center; gap: 6px 18px; margin: 32px 0 0;
   font-size: 1.4rem; }
 .operator-meta dt { color: var(--muted, #6b7280); text-align: right; }

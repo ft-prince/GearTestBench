@@ -261,6 +261,20 @@ def api_recheck():
     return jsonify({"ok": True})
 
 
+@app.get("/api/pdi")
+def api_pdi():
+    """PDI scan: may this kit go ahead? Only when its newest bench test is OK. Open to everyone, verdict only."""
+    kit = request.args.get("kit", "").strip()
+    if not kit or len(kit) > db.MAX_QR_LEN:
+        return error("Scan the kit serial number", 400)
+    row = db.latest_of_kit(kit)
+    if row is None:
+        return jsonify({"kit": kit, "allowed": False, "result": None})
+    s = summary(row)
+    return jsonify({"kit": s["qr"], "allowed": s["result"] == "OK", "result": s["result"],
+                    "bench_name": s["bench_name"], "recorded": s["recorded"]})
+
+
 @app.get("/api/runs/<run_id>")
 @supervisor_required
 def api_run(run_id):

@@ -36,7 +36,8 @@ MIGRATIONS = ["ALTER TABLE runs ADD COLUMN files_present INTEGER NOT NULL DEFAUL
               "UPDATE runs SET bench = '1', run_id = run_id || '-1' WHERE bench = '' AND run_id NOT LIKE '%-%'",
               # thousands of kits per bench: per-bench newest-first lookups, and failed steps without parsing JSON
               "CREATE INDEX IF NOT EXISTS runs_bench_run ON runs (bench, run_id)",
-              "ALTER TABLE runs ADD COLUMN failed TEXT"]
+              "ALTER TABLE runs ADD COLUMN failed TEXT",
+              "CREATE INDEX IF NOT EXISTS runs_qr ON runs (qr COLLATE NOCASE, run_id)"]
 EFFECTIVE = "COALESCE(NULLIF(override_result, ''), result)"   # a supervisor override wins over the judged result
 MAX_OVERRIDE_REASON = 500
 
@@ -153,6 +154,12 @@ def count(text="", result="", bench="", **filters):
 
 def get(run_id):
     rows = query("SELECT * FROM runs WHERE run_id = ?", (run_id,))
+    return rows[0] if rows else None
+
+
+def latest_of_kit(serial):
+    """The kit's newest test on any bench (whole serial, any letter case). None if it was never tested."""
+    rows = query("SELECT * FROM runs WHERE qr = ? COLLATE NOCASE ORDER BY run_id DESC LIMIT 1", (serial,))
     return rows[0] if rows else None
 
 

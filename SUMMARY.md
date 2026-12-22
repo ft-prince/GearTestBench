@@ -18,7 +18,7 @@
 | More sample runs? | 10 OK kits + 1 NG kit sent | All 11 kits are in `samples_dec2026/` and tested one by one |
 | Where does the kit serial / QR come from? | Oil tank sticker | MMARTE saves each kit as `<serial>/AA/*.xls`. The folder name now fills the QR field automatically. A typed or scanned code is never overwritten. |
 | Who can override a result? | Separate supervisor login | `SUPERVISOR_PASSWORD`; supervisor sets OK/NOK with name + reason; judged result kept beside it (DB, CSV, report) |
-| Operator sees what? | Verdict only (Marelli's email, 22 Dec 2026) | Without sign-in: the wall and each bench's big OK / NOK. Supervisor sign-in: reasons, steps, charts, graphs, register, report, CSV, overrides. Enforced by the server |
+| Operator sees what? | Verdict only (Marelli's email, 22 Dec 2026) | Without sign-in: the wall, each bench's big OK / NOK and the PDI check (`#/pdi`: scan a kit serial, allowed only if its newest test is OK). Supervisor sign-in: reasons, steps, charts, graphs, register, report, CSV, overrides. Enforced by the server |
 
 ## How to run (bench PC)
 **Windows bench PC (normal way):** copy the folder, double-click `start_bench.bat`. The first run sets up Python packages and opens `bench_config.bat` for the two passwords. After that it starts the server and opens the dashboard. Then go to Admin and pick the MMARTE folder once. `start_bench.bat --autostart` makes it start by itself at every Windows logon.
