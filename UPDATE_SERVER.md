@@ -162,6 +162,21 @@ adds it to Windows startup. Paste it as it is, nothing to change:
 (echo start "" msedge --app="http://INGUR01LM8Z3R:8000/#/bench/%COMPUTERNAME%")> "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\bench_screen.bat" && "%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\bench_screen.bat"
 ```
 
+**Check from the server PC first** (in CMD, not PowerShell). Each laptop name should show **200**; **404** means that
+laptop's folder in Admin does not start with `\\<laptop name>\`, so its screen would say *Bench not found*:
+
+```bat
+for %n in (INGUR01LMCVBX INGUR01LM8Z3R INGUR01LM3RDR INGUR01LM8Z3V INGUR01LM3RDN INGUR01LM8Z3W INGUR01LM3RDL INGUR01LM3RDK) do @curl -s -o nul -w "%n %{http_code}\n" "http://INGUR01LM8Z3R:8000/api/summary?bench=%n"
+```
+
+To see what one laptop will show, open this in the server's browser (change the name at the end):
+
+```
+http://INGUR01LM8Z3R:8000/#/bench/INGUR01LM3RDL
+```
+
+The server cannot test the laptop's own network connection; run the `curl .../api/session` check below on one laptop.
+
 The screen shows a big **Testing…**, then **OK** or **NOK** when the test ends. No sign-in needed. Place the window
 beside MMARTE so the operator sees both. If the page does not open, check from the laptop:
 
